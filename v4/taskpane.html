@@ -16,16 +16,15 @@
     <script src="./mines-mask-recovery.js?v=6.3.3" defer></script>
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
-    <script src="./purchase-correction.js?v=6.3.16" defer></script>
+    <script src="./purchase-correction-unified.js?v=6.4.0" defer></script>
     <script src="./purchase-entry-journal.js?v=6.3.13" defer></script>
-    <script src="./purchase-history-recovery.js?v=6.3.15" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.3.16</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.0</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -265,48 +264,25 @@
         <section id="purchaseCorrectionSection" class="shopping-section" aria-label="Koreksi Belanja">
           <div class="shopping-heading">
             <div>
-              <h2>Koreksi Belanja <small id="purchaseCorrectionBuild" style="color:#64748b;font-size:11px;font-weight:normal">v6.3.16</small></h2>
+              <h2>Koreksi Belanja <small id="purchaseCorrectionBuild" style="color:#64748b;font-size:11px;font-weight:normal">v6.4.0</small></h2>
               <p class="security-note">Hanya sheet terakhir yang memiliki riwayat belanja. Tidak membuat sheet baru.</p>
             </div>
             <button id="purchaseCorrectionToggle" type="button" class="secondary-button">Buka Koreksi</button>
           </div>
           <div id="purchaseCorrectionBody" hidden>
             <p id="purchaseCorrectionStatus" class="security-note" role="status" aria-live="polite">Belum diperiksa.</p>
-            <button id="purchaseCorrectionRecoverLegacy" class="secondary-button" type="button" hidden style="width:100%;margin:6px 0 10px">PULIHKAN RIWAYAT BELANJA LAMA</button>
-            <p class="security-note">Koreksi jumlah pcs berdasarkan RIWAYAT INPUT saat sheet belanja dibuat. Paket menyesuaikan stok awal D, Rokok pembelian O. Rumus dan harga tetap; rantai stok gudang Rokok hanya dilanjutkan bila terbukti cocok. Sheet lama tanpa jurnal input tidak ditebak jumlah belanjanya.</p>
-            <button id="purchaseCorrectionReload" type="button" class="secondary-button">Muat Ulang Riwayat Belanja</button>
+            <p class="security-note">Satu tempat koreksi <strong>jumlah (pcs), harga dasar (Rp), dan nama varian Paket</strong>. Semua barang ditampilkan. Jumlah awal Paket dihitung dari selisih stok, Rokok dari O; ini perkiraan transaksi, bukan arsip nota. Jika belanja salah masuk varian lain, kosongkan jumlah varian salah dan isi varian benar. Harga varian yang dibatalkan kembali ke harga dasar shift sebelumnya. Rumus penjualan dan balance tidak diganti.</p>
+            <button id="purchaseCorrectionReload" type="button" class="secondary-button">Muat Ulang Data Belanja</button>
             <label for="purchaseCorrectionSearch">Cari Paket atau Rokok</label>
-            <input id="purchaseCorrectionSearch" type="search" autocomplete="off" placeholder="Ketik nama barang" />
-            <p class="security-note">Seluruh varian Paket dan Rokok ditampilkan. Barang yang tidak dibeli memiliki kotak jumlah KOSONG. Riwayat jumlah berasal dari input asli, bukan selisih stok.</p>
+            <input id="purchaseCorrectionSearch" type="search" autocomplete="off" placeholder="Cari AXIS, SMARTFREN, Rokok..." />
+            <p class="security-note">Barang tidak dibeli: jumlah kosong, harga dasar tetap dapat diperiksa. Saat membatalkan belanja yang salah, harga dasar otomatis mengikuti harga sebelum belanja. Perubahan stok dibawa ke shift berikutnya hanya jika hubungan antarsheet valid.</p>
             <div id="purchaseCorrectionRows" class="purchase-correction-list"></div>
             <p id="purchaseCorrectionPreview" class="security-note" role="status"></p>
             <label class="purchase-correction-check">
               <input id="purchaseCorrectionConfirm" type="checkbox" />
-              Saya sudah memeriksa jumlah belanja yang benar. Koreksi dapat mengubah hitungan stok, modal, dan balance.
+              Saya sudah mengecek jumlah pcs, harga dasar, dan nama paket berdasarkan belanja yang benar. Saya memahami koreksi akan memperbarui stok pada shift terkait dan menghitung ulang balance.
             </label>
             <button id="purchaseCorrectionApply" type="button">SIMPAN &amp; VERIFIKASI KOREKSI BELANJA</button>
-          </div>
-        </section>
-        <section id="legacyPurchaseSection" class="shopping-section" aria-label="Pemulihan Riwayat Belanja Lama">
-          <div class="shopping-heading">
-            <div>
-              <h2>Pulihkan Riwayat Belanja Lama</h2>
-              <p class="security-note">Untuk belanja sebelum jurnal V6.3.13, termasuk 28 November malam. Tidak mengubah stok.</p>
-            </div>
-            <button id="legacyPurchaseToggle" type="button" class="secondary-button">Pulihkan Riwayat Lama</button>
-          </div>
-          <div id="legacyPurchaseBody" hidden>
-            <p id="legacyPurchaseStatus" class="security-note" role="status" aria-live="polite">Belum diperiksa.</p>
-            <p class="security-note">Masukkan ulang jumlah yang benar-benar DIINPUT saat membuat sheet belanja lama berdasarkan nota/catatan Anda. Sistem memakai stok hanya untuk verifikasi, bukan untuk mengisi jumlah otomatis.</p>
-            <button id="legacyPurchaseReload" type="button" class="secondary-button">Cari Belanja Lama Terakhir</button>
-            <label for="legacyPurchaseSearch">Cari operator, varian Paket, atau Rokok</label>
-            <input id="legacyPurchaseSearch" type="search" placeholder="AXIS, SMARTFREN, SLAVA..." autocomplete="off" />
-            <div id="legacyPurchaseRows" class="purchase-correction-list" aria-live="polite"></div>
-            <label class="purchase-correction-check">
-              <input id="legacyPurchaseConfirm" type="checkbox" />
-              Saya mengisi jumlah dari catatan input belanja asli, BUKAN menebak dari selisih stok. Saya paham pemulihan ini hanya mencatat riwayat, bukan mengoreksi stok.
-            </label>
-            <button id="legacyPurchaseApply" type="button">VERIFIKASI &amp; SIMPAN RIWAYAT INPUT LAMA</button>
           </div>
         </section>
         <div id="status" class="status" role="status" aria-live="polite"></div>
