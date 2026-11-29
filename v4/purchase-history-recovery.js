@@ -2,7 +2,7 @@
 /* Recover a legacy belanja history ONLY from operator-confirmed original input.
    Inventory differences are used solely to CHECK those manually supplied values.
    Nothing in this module edits worksheet values, formulas, formatting or locks. */
-const HB_LEGACY_PURCHASE_BUILD="6.3.14";
+const HB_LEGACY_PURCHASE_BUILD="6.3.15";
 const hbLegacyState={candidate:null,rows:[],amounts:new Map(),search:"",busy:false};
 const hbLegacyEl=id=>document.getElementById(id);
 function hbLegacyStatus(text,error=false){
