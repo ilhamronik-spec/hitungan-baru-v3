@@ -146,11 +146,15 @@ function hbLegacyUserEntries(){
 }
 async function hbLegacyCommit(){
   if(hbLegacyState.busy)return;
-  if(!hbLegacyState.candidate)throw new Error("Muat dahulu sheet belanja lama.");
-  if(!hbLegacyEl("legacyPurchaseConfirm")?.checked)
-    throw new Error("Centang pernyataan bahwa jumlah diambil dari input asli.");
-  const original=hbLegacyUserEntries();
-  const candidate=hbLegacyState.candidate;
+  let original,candidate;
+  try{
+    if(!hbLegacyState.candidate)
+      throw new Error("Muat dahulu sheet belanja lama.");
+    if(!hbLegacyEl("legacyPurchaseConfirm")?.checked)
+      throw new Error("Centang pernyataan bahwa jumlah diambil dari input asli.");
+    original=hbLegacyUserEntries();
+    candidate=hbLegacyState.candidate;
+  }catch(e){hbLegacyStatus(e.message||String(e),true);return;}
   hbLegacyState.busy=true;
   const button=hbLegacyEl("legacyPurchaseApply");
   if(button)button.disabled=true;
