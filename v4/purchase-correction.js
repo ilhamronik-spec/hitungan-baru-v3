@@ -513,12 +513,16 @@ async function hbPcLoad(){
     hbPcState.loaded=await hbPcInspectLastPurchased();
     const data=hbPcState.loaded;
     if(!data){
-      hbPcStatus("Belum ada RIWAYAT INPUT BELANJA tersimpan oleh add-in untuk sheet lama. "+
-        "Jumlah belanja tidak akan ditebak dari pengurangan stok; "+
-        "pencatatan asli mulai berlaku untuk sheet yang dibuat dengan versi baru.",true);
+      hbPcStatus("RIWAYAT INPUT ASLI belum tersedia untuk sheet belanja lama. "+
+        "Transaksi yang diinput sebelum versi 6.3.13 tidak otomatis punya jurnal. "+
+        "Buka menu PULIHKAN RIWAYAT BELANJA LAMA, masukkan jumlah yang "+
+        "benar-benar diketik pada transaksi itu, lalu verifikasi. "+
+        "Angka tidak akan ditebak dari selisih stok.",true);
       hbPcRender();return;
     }
-    hbPcStatus("SHEET TERAKHIR DENGAN RIWAYAT INPUT BELANJA: "+data.targetName+
+    hbPcStatus("SHEET TERAKHIR DENGAN RIWAYAT BELANJA: "+data.targetName+
+      (data.inputJournal?.origin==="manual_verified_reconstruction"
+        ?" (REKONSTRUKSI MANUAL TERVERIFIKASI)":" (JURNAL INPUT LANGSUNG)")+
       " | sumber input stok sebelumnya: "+data.previousName+
       ". Koreksi jumlah Paket menyesuaikan D (stok awal), Rokok menyesuaikan O (belanja). "+
       "Harga dan rumus tetap. Balance dihitung ulang otomatis.",false);
