@@ -325,6 +325,11 @@ async function hbUcReadChain(order,changed){
     const records=[];
     for(const id of order){
       const sh=ctx.workbook.worksheets.getItem(id);
+      // Verify operator identity for each Paket row; the GB subname may
+      // change legitimately but the row must not be moved to another operator.
+      const catalog=changed.some(x=>x.group==="paket")
+        ?sh.getRange("A5:C75"):null;
+      if(catalog)catalog.load("values");
       const items=changed.map(item=>{
         const a=sh.getRange("A"+item.row),b=sh.getRange(
           (item.group==="paket"?"B":"C")+item.row),
@@ -338,18 +343,23 @@ async function hbUcReadChain(order,changed){
         if(sales){sales.load("formulas");sales.load("values");}
         return {item,a,b,x,y,purchase,sales};
       });
-      records.push({id,items});
+      records.push({id,items,catalog});
     }
     await ctx.sync();
-    return records.map(x=>({id:x.id,items:x.items.map(p=>({
+    return records.map(x=>{
+      const operators=x.catalog?new Map(buildSellingPriceCatalog(
+        x.catalog.values,5,"paket").map(product=>[product.row,product.operator])):new Map();
+      return {id:x.id,items:x.items.map(p=>({
       group:p.item.group,row:p.item.row,name:String(p.a.values[0][0]??"").trim(),
       cost:hbUcNumber(p.b.values[0][0]),
       start:hbUcNumber(p.x.values[0][0]),end:hbUcNumber(p.y.values[0][0]),
       endFormula:p.y.formulas[0][0],startFormula:p.x.formulas[0][0],
       purchase:p.purchase?hbUcNumber(p.purchase.values[0][0]):0,
       salesFormula:p.sales?p.sales.formulas[0][0]:null,
-      sales:p.sales?hbUcNumber(p.sales.values[0][0]):0
-    }))}));
+      sales:p.sales?hbUcNumber(p.sales.values[0][0]):0,
+      operator:p.item.group==="paket"?operators.get(p.item.row):null
+    }))};
+    });
   });
 }
 function hbUcAddCell(cells,id,address,before,after){
@@ -381,8 +391,10 @@ async function hbUcPlan(changes,expectedId){
       addrEnd=change.group==="paket"?"E":"N",
       addrCost=change.group==="paket"?"B":"C";
     const start=chain[0].items.find(x=>x.row===change.row&&x.group===change.group);
-    if(!start||start.name!==change.oldName||start.cost!==change.oldCost)
-      throw new Error("Nama/harga dasar di "+change.row+" sudah berubah.");
+    if(!start||start.name!==change.oldName||start.cost!==change.oldCost||
+       (change.group==="paket"&&start.operator!==change.operator))
+      throw new Error("Nama/operator/harga dasar di baris "+change.row+
+        " berubah. Koreksi dibatalkan.");
     if(change.group==="paket"){
       if(start.start!==actual.opening||start.end!==actual.ending||
          actual.opening-actual.previous!==actual.oldQty)
@@ -429,6 +441,13 @@ async function hbUcPlan(changes,expectedId){
       const older=chain[j-1].items.find(x=>x.group===change.group&&x.row===change.row);
       const newer=chain[j].items.find(x=>x.group===change.group&&x.row===change.row);
       if(!older||!newer)throw new Error("Baris "+change.row+" tidak ditemukan antarshift.");
+      if(change.group==="paket"&&
+         (older.operator!==change.operator||newer.operator!==change.operator))
+        throw new Error("Operator Paket pada baris "+change.row+
+          " berubah antarshift; koreksi stok ditolak.");
+      if(change.group==="rokok"&&newer.name!==older.name)
+        throw new Error("Nama Rokok pada baris "+change.row+
+          " berubah antarshift; koreksi gudang ditolak.");
       if(delta!==0){
         // The later sheet may have its OWN purchases. Preserve them by
         // adding only our delta, provided the old stock carry is nonnegative.
