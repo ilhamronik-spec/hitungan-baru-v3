@@ -330,10 +330,12 @@ async function hbUcReadChain(order,changed){
           x=sh.getRange((item.group==="paket"?"D":"M")+item.row),
           y=sh.getRange((item.group==="paket"?"E":"N")+item.row);
         const purchase=item.group==="rokok"?sh.getRange("O"+item.row):null;
+        const sales=item.group==="paket"?sh.getRange("F"+item.row):null;
         a.load("values");b.load("values");x.load("values");
         y.load("values");y.load("formulas");x.load("formulas");
         if(purchase)purchase.load("values");
-        return {item,a,b,x,y,purchase};
+        if(sales){sales.load("formulas");sales.load("values");}
+        return {item,a,b,x,y,purchase,sales};
       });
       records.push({id,items});
     }
@@ -343,7 +345,9 @@ async function hbUcReadChain(order,changed){
       cost:hbUcNumber(p.b.values[0][0]),
       start:hbUcNumber(p.x.values[0][0]),end:hbUcNumber(p.y.values[0][0]),
       endFormula:p.y.formulas[0][0],startFormula:p.x.formulas[0][0],
-      purchase:p.purchase?hbUcNumber(p.purchase.values[0][0]):0
+      purchase:p.purchase?hbUcNumber(p.purchase.values[0][0]):0,
+      salesFormula:p.sales?p.sales.formulas[0][0]:null,
+      sales:p.sales?hbUcNumber(p.sales.values[0][0]):0
     }))}));
   });
 }
@@ -384,12 +388,20 @@ async function hbUcPlan(changes,expectedId){
         throw new Error("Stok Paket "+change.displayName+
           " berbeda dari selisih sebelumnya. Koreksi dihentikan.");
       if(delta!==0){
-        if(!String(start.endFormula||"").startsWith("="))
-          throw new Error("Rumus stok akhir E"+change.row+" tidak ada; perbaiki melalui Admin.");
+        if(!String(start.salesFormula||"").startsWith("=")||
+           start.sales!==start.start-start.end)
+          throw new Error("Rumus penjualan F"+change.row+
+            " tidak konsisten; perbaiki dahulu melalui Admin.");
+        if(typeof start.endFormula==="string"&&start.endFormula.startsWith("="))
+          throw new Error("Stok akhir E"+change.row+
+            " berupa rumus; tidak boleh ditimpa.");
         if(start.start+delta<0||start.end+delta<0)
           throw new Error("Belanja yang dibatalkan melebihi stok Paket "+change.displayName+
             ". Tidak aman mengurangi stok; periksa penjualan.");
+        // D=stok awal, E=stok akhir are BOTH inputs; F=D-E (sales) is formula.
+        // Adjust D and E equally to preserve real employee sales.
         hbUcAddCell(cells,data.targetId,"D"+change.row,start.start,start.start+delta);
+        hbUcAddCell(cells,data.targetId,"E"+change.row,start.end,start.end+delta);
       }
     }else{
       if(start.end!==actual.warehouseEnd)
@@ -425,12 +437,22 @@ async function hbUcPlan(changes,expectedId){
             " tidak sesuai di shift lanjutan; tidak ada data diubah.");
         if(typeof newer.startFormula==="string"&&newer.startFormula.startsWith("="))
           throw new Error("Stok awal shift lanjutan "+change.row+" berupa rumus.");
-        if(!String(newer.endFormula||"").startsWith("="))
-          throw new Error("Rumus stok akhir shift lanjutan "+change.row+" hilang.");
+        if(change.group==="paket"){
+          if(!String(newer.salesFormula||"").startsWith("=")||
+             newer.sales!==newer.start-newer.end)
+            throw new Error("Rumus penjualan Paket F"+change.row+
+              " pada shift lanjutan tidak cocok.");
+          if(typeof newer.endFormula==="string"&&newer.endFormula.startsWith("="))
+            throw new Error("E"+change.row+" adalah rumus, tidak boleh ditimpa.");
+        }else if(!String(newer.endFormula||"").startsWith("="))
+          throw new Error("Rumus gudang N"+change.row+" pada shift lanjutan hilang.");
         if(newer.start+delta<0||newer.end+delta<0)
           throw new Error("Stok pada shift lanjutan akan minus: "+change.displayName);
         hbUcAddCell(cells,chain[j].id,addrStart+change.row,
           newer.start,newer.start+delta);
+        if(change.group==="paket")
+          hbUcAddCell(cells,chain[j].id,"E"+change.row,
+            newer.end,newer.end+delta);
       }
       if(propagateCost){
         const laterHasOwnPurchase=change.group==="paket"
