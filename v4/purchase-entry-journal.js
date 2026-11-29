@@ -77,7 +77,9 @@ async function hbPjRecordCorrections(plan){
   for(const change of plan.rows){
     const original=next.rows.find(x=>x.group===change.group&&x.row===change.row);
     if(original){
-      if(original.currentQty!==change.oldQty)
+      // Idempotent after a crash between the input-journal update and the
+      // correction-journal commit. Never apply an adjustment twice.
+      if(original.currentQty!==change.oldQty&&original.currentQty!==change.newQty)
         throw new Error("Jumlah di jurnal belanja telah berubah; muat ulang.");
       original.currentQty=change.newQty;
     }else{
