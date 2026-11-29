@@ -265,13 +265,14 @@
         <section id="purchaseCorrectionSection" class="shopping-section" aria-label="Koreksi Belanja">
           <div class="shopping-heading">
             <div>
-              <h2>Koreksi Belanja</h2>
+              <h2>Koreksi Belanja <small id="purchaseCorrectionBuild" style="color:#64748b;font-size:11px;font-weight:normal">v6.3.16</small></h2>
               <p class="security-note">Hanya sheet terakhir yang memiliki riwayat belanja. Tidak membuat sheet baru.</p>
             </div>
             <button id="purchaseCorrectionToggle" type="button" class="secondary-button">Buka Koreksi</button>
           </div>
           <div id="purchaseCorrectionBody" hidden>
             <p id="purchaseCorrectionStatus" class="security-note" role="status" aria-live="polite">Belum diperiksa.</p>
+            <button id="purchaseCorrectionRecoverLegacy" class="secondary-button" type="button" hidden style="width:100%;margin:6px 0 10px">PULIHKAN RIWAYAT BELANJA LAMA</button>
             <p class="security-note">Koreksi jumlah pcs berdasarkan RIWAYAT INPUT saat sheet belanja dibuat. Paket menyesuaikan stok awal D, Rokok pembelian O. Rumus dan harga tetap; rantai stok gudang Rokok hanya dilanjutkan bila terbukti cocok. Sheet lama tanpa jurnal input tidak ditebak jumlah belanjanya.</p>
             <button id="purchaseCorrectionReload" type="button" class="secondary-button">Muat Ulang Riwayat Belanja</button>
             <label for="purchaseCorrectionSearch">Cari Paket atau Rokok</label>
