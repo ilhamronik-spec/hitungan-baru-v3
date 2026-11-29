@@ -12,7 +12,7 @@
  * if the existing warehouse carry-forward chain is EXACT, may be written.
  * All workbook balance formulas stay intact and recalculate themselves.
  */
-const HB_PC_BUILD="6.3.10";
+const HB_PC_BUILD="6.3.11";
 const HB_PC_JOURNAL_KEY="hitunganV4.purchaseCorrectionHistoryV1";
 const HB_PC_MAX_SHEETS=180;
 const hbPcState={loaded:null,working:false,showAll:false,filter:""};
@@ -63,7 +63,14 @@ function hbPcInt(v){
   return Number.isFinite(n)&&n>=0?n:NaN;
 }
 function hbPcCompare(a,b){return Number.isFinite(a)&&Number.isFinite(b)&&a===b;}
-function hbPcItemsFromRanges(targetId,targetName,previousId,previousName,packet,previousEnding,cigarette){
+function hbPcItemsFromRanges(targetId,targetName,previousId,previousName,packet,previousEnding,cigarette,catalog){
+  // Reuse the SAME provider-aware catalogue as Menu Belanja/price editor,
+  // including the operator heading in A5. The sheet's raw A-cell name and
+  // exact row remain the immutable identity used to validate stock writes.
+  if(typeof buildSellingPriceCatalog!=="function")
+    throw new Error("Katalog Menu Belanja belum termuat. Buka ulang add-in.");
+  const displayNames=new Map(
+    buildSellingPriceCatalog(catalog,5,"paket").map(product=>[product.row,product]));
   const items=[];
   for(let i=0;i<70;i++){
     const row=6+i,a=packet[i],v=previousEnding[i][0];
@@ -75,7 +82,19 @@ function hbPcItemsFromRanges(targetId,targetName,previousId,previousName,packet,
     // Negative carry differences are not proof of a purchase. Do not
     // expose them as editable "quantity purchased" inputs.
     if(!Number.isSafeInteger(qty)||qty<0)continue;
-    items.push({group:"paket",row,name,address:"D"+row,previous,opening:stock,ending,
+    const product=displayNames.get(row);
+    if(!product){
+      // An operator heading is not a purchasable row. A quantity in an
+      // unrecognized row is an inconsistency, never guess its provider.
+      if(qty>0)throw new Error("Baris Paket "+row+
+        " memiliki stok belanja, tetapi nama barang tidak ada di katalog Menu Belanja.");
+      continue;
+    }
+    if(String(product.name).trim()!==name)
+      throw new Error("Nama Paket baris "+row+
+        " tidak cocok dengan katalog Menu Belanja. Muat ulang daftar.");
+    items.push({group:"paket",row,name,displayName:String(product.displayName||name),
+      address:"D"+row,previous,opening:stock,ending,
       originalQty:qty,cost:Number(a[1])||0,qtyText:String(Math.max(0,qty))});
   }
   for(let i=0;i<61;i++){
@@ -83,7 +102,7 @@ function hbPcItemsFromRanges(targetId,targetName,previousId,previousName,packet,
     if(!name)continue;
     const qty=hbPcInt(a[14]);
     if(!Number.isFinite(qty))continue;
-    items.push({group:"rokok",row,name,address:"O"+row,
+    items.push({group:"rokok",row,name,displayName:name,address:"O"+row,
       originalQty:qty,cost:Number(a[2])||0,
       warehouseOpening:hbPcInt(a[12]),warehouseEnding:hbPcInt(a[13]),
       transferred:Number(a[11])||0,qtyText:String(qty)});
@@ -126,11 +145,16 @@ async function hbPcInspectLastPurchased(){
     const sh=collection.getItem(selected.current.id),prior=collection.getItem(selected.prior.id);
     const packet=sh.getRange("A6:E75"),previousEnding=prior.getRange("E6:E75"),
       cigarette=sh.getRange("A178:O238");
+    // A5:C75 is precisely the same read range as the Admin price menu:
+    // it includes the first operator heading above Paket row 6.
+    const catalog=sh.getRange("A5:C75");
     packet.load("values");packet.load("formulas");
     previousEnding.load("values");cigarette.load("values");cigarette.load("formulas");
+    catalog.load("values");
     await ctx.sync();
     const result=hbPcItemsFromRanges(selected.current.id,selected.current.name,
-      selected.prior.id,selected.prior.name,packet.values,previousEnding.values,cigarette.values);
+      selected.prior.id,selected.prior.name,packet.values,previousEnding.values,
+      cigarette.values,catalog.values);
     // Source purchase cells must be literal inputs, not formula cells.
     result.items=result.items.filter(item=>{
       const f=item.group==="paket"?packet.formulas[item.row-6][3]:
@@ -151,13 +175,15 @@ function hbPcRender(){
   let displayed=0;
   for(const item of current.items){
     if(!show&&item.originalQty<=0&&item.qtyText==="0")continue;
-    if(query&&!item.name.toLowerCase().includes(query))continue;
+    if(query&&!String(item.displayName||item.name).toLowerCase().includes(query)&&
+       !item.name.toLowerCase().includes(query))continue;
     displayed++;
     const row=document.createElement("div");
     row.className="purchase-correction-row";
     const title=document.createElement("div");
     title.className="purchase-correction-title";
-    title.textContent=(item.group==="paket"?"PAKET":"ROKOK")+" | "+item.name;
+    title.textContent=(item.group==="paket"?"PAKET":"ROKOK")+
+      " | "+(item.displayName||item.name);
     const note=document.createElement("small");
     note.textContent="Baris "+item.row+" • jumlah belanja tercatat: "+item.originalQty+
       " • harga dasar Rp"+hbPcRp(item.cost);
@@ -190,6 +216,7 @@ function hbPcChanges(){
     const next=Number(raw);
     if(!Number.isSafeInteger(next))throw new Error("Jumlah "+item.name+" terlalu besar.");
     if(next!==item.originalQty)changes.push({group:item.group,row:item.row,name:item.name,
+      displayName:item.displayName||item.name,
       oldQty:item.originalQty,newQty:next,delta:next-item.originalQty});
   }
   return changes;
@@ -201,7 +228,7 @@ function hbPcRefreshDiff(){
     const changes=hbPcChanges();
     element.textContent=changes.length
       ?changes.length+" jenis akan dikoreksi: "+changes.slice(0,12).map(x=>
-        x.name+" ("+x.oldQty+" → "+x.newQty+" pcs)").join("; ")+
+        (x.displayName||x.name)+" ("+x.oldQty+" → "+x.newQty+" pcs)").join("; ")+
         (changes.length>12?"; dan "+(changes.length-12)+" lainnya":"")+
         ". Rumus stok, modal dan balance akan dihitung ulang."
       :"Belum ada perubahan jumlah belanja.";
