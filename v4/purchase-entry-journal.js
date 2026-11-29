@@ -360,7 +360,11 @@ Office.onReady(info=>{
     body.hidden=!body.hidden;
     toggle.textContent=body.hidden?"Ubah Nama Varian":"Tutup Nama Varian";
     if(!body.hidden){
-      try{await hbPjLoadVariants();}catch(e){hbPjStatus(e.message||String(e),true);}
+      try{
+        // Collapsing and reopening the editor must not delete staged names.
+        if(!hbPjVariant.rows.length)await hbPjLoadVariants();
+        else hbPjRenderVariants();
+      }catch(e){hbPjStatus(e.message||String(e),true);}
     }
   });
   hbPjEl("packageVariantReload")?.addEventListener("click",async()=>{
