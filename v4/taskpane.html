@@ -16,14 +16,15 @@
     <script src="./mines-mask-recovery.js?v=6.3.3" defer></script>
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
-    <script src="./purchase-correction.js?v=6.3.11" defer></script>
+    <script src="./purchase-correction.js?v=6.3.12" defer></script>
+    <script src="./purchase-entry-journal.js?v=6.3.12" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.3.11</h1>
+          <h1>Hitungan Baru Aman V4 · 6.3.12</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -231,6 +232,22 @@
 
           <div id="productSummary" class="product-summary"></div>
           <div id="productList" class="product-list" aria-live="polite"></div>
+          <section id="packageVariantSection" class="shopping-section" aria-label="Ubah Nama Varian Paket">
+            <div class="shopping-heading">
+              <div>
+                <h3>Ubah Nama Varian Paket</h3>
+                <p class="security-note">Contoh AXIS 5GB/2H → 6GB/2H. Hanya subnama varian, bukan operator. Berlaku di sheet baru jika paket ikut dibeli.</p>
+              </div>
+              <button id="packageVariantToggle" class="secondary-button" type="button">Ubah Nama Varian</button>
+            </div>
+            <div id="packageVariantBody" hidden>
+              <p id="packageVariantStatus" class="security-note" role="status" aria-live="polite">Tidak ada perubahan nama paket.</p>
+              <button id="packageVariantReload" class="secondary-button" type="button">Muat Ulang Katalog Paket</button>
+              <label for="packageVariantSearch">Cari operator atau varian paket</label>
+              <input id="packageVariantSearch" type="search" autocomplete="off" placeholder="Cari AXIS, SMARTFREN, 5GB..." />
+              <div id="packageVariantRows" class="purchase-correction-list"></div>
+            </div>
+          </section>
         </section>
 
         <button id="repairStorageFormulas" class="secondary-button" type="button">
@@ -254,14 +271,11 @@
           </div>
           <div id="purchaseCorrectionBody" hidden>
             <p id="purchaseCorrectionStatus" class="security-note" role="status" aria-live="polite">Belum diperiksa.</p>
-            <p class="security-note">Koreksi jumlah pcs saja. Paket menyesuaikan stok awal D berdasarkan stok akhir shift sebelumnya; Rokok memperbarui pembelian O. Harga, rumus, dan input lain tidak disentuh. Stok gudang Rokok pada shift lanjutan hanya disesuaikan bila rantai stoknya cocok.</p>
+            <p class="security-note">Koreksi jumlah pcs berdasarkan RIWAYAT INPUT saat sheet belanja dibuat. Paket menyesuaikan stok awal D, Rokok pembelian O. Rumus dan harga tetap; rantai stok gudang Rokok hanya dilanjutkan bila terbukti cocok. Sheet lama tanpa jurnal input tidak ditebak jumlah belanjanya.</p>
             <button id="purchaseCorrectionReload" type="button" class="secondary-button">Muat Ulang Riwayat Belanja</button>
             <label for="purchaseCorrectionSearch">Cari Paket atau Rokok</label>
             <input id="purchaseCorrectionSearch" type="search" autocomplete="off" placeholder="Ketik nama barang" />
-            <label class="purchase-correction-check">
-              <input id="purchaseCorrectionShowAll" type="checkbox" />
-              Tampilkan semua barang (termasuk yang belum tercatat belanjanya)
-            </label>
+            <p class="security-note">Seluruh varian Paket dan Rokok ditampilkan. Barang yang tidak dibeli memiliki kotak jumlah KOSONG. Riwayat jumlah berasal dari input asli, bukan selisih stok.</p>
             <div id="purchaseCorrectionRows" class="purchase-correction-list"></div>
             <p id="purchaseCorrectionPreview" class="security-note" role="status"></p>
             <label class="purchase-correction-check">
