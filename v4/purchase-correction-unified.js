@@ -220,8 +220,14 @@ function hbUcChanges(){
     const name=item.group==="paket"?hbUcSafeLabel(item.nameText):item.name;
     if(item.oldQty>0&&qty===0){
       // Mandatory restore to original cost on a mistakenly bought item.
+      if(item.previousCost<=0)
+        throw new Error("Harga dasar sebelum belanja untuk "+item.displayName+
+          " tidak tersedia. Koreksi pembatalan perlu pemeriksaan Admin.");
       cost=item.previousCost;
     }
+    if(qty>0&&cost<=0)
+      throw new Error("Harga dasar "+item.displayName+
+        " harus lebih dari Rp0 ketika ada pembelian.");
     const changed=qty!==item.oldQty||cost!==item.cost||name!==item.name;
     if(changed)changes.push({group:item.group,row:item.row,
       oldName:item.name,newName:name,operator:item.operator,
