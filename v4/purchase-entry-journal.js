@@ -291,3 +291,88 @@ async function hbPjFinalize(entry){
     " jenis belanja asli tercatat untuk '"+entry.targetName+
     "'; "+entry.variants.length+" nama varian baru diterapkan.");
 }
+
+async function hbPjCheckPending(){
+  const pending=hbPjRead().filter(x=>x.status==="pending");
+  for(const entry of pending){
+    const exists=await Excel.run(async ctx=>{
+      const ss=ctx.workbook.worksheets;ss.load("items/name");
+      await ctx.sync();return ss.items.some(x=>x.name===entry.targetName);
+    });
+    if(!exists){
+      entry.status="cancelled";await hbPjSave(entry);continue;
+    }
+    throw new Error("Sheet '"+entry.targetName+
+      "' sudah ada tetapi RIWAYAT INPUT masih PENDING. Jangan membuat shift duplikat; "+
+      "minta Admin meninjau sheet tersebut.");
+  }
+}
+function hbPjInstallCreationWrapper(){
+  if(hbPjWrappingTimer)clearInterval(hbPjWrappingTimer);
+  hbPjWrappingTimer=setInterval(()=>{
+    if(hbPjWrapped){clearInterval(hbPjWrappingTimer);return;}
+    if(typeof createNewDaySheet!=="function"||
+       typeof requireSecret!=="function")return;
+    // Install outside the V2, transfer and shift/auto-lock wrappers.
+    if(typeof shiftCreateWrapped!=="undefined"&&!shiftCreateWrapped)return;
+    if(typeof displayTransferWrapped!=="undefined"&&!displayTransferWrapped)return;
+    const original=createNewDaySheet;
+    createNewDaySheet=async function(person,name,purchaseData){
+      if(typeof hbPcBusy==="function"&&hbPcBusy())
+        throw new Error("Koreksi Belanja sedang berlangsung. Tidak boleh membuat shift bersamaan.");
+      if(typeof refreshShiftSettingsFromWorkbook==="function")
+        await refreshShiftSettingsFromWorkbook();
+      await hbPjCheckPending();
+      // Saving occurs BEFORE V2 creates/clones any worksheet.
+      const entry=await hbPjRecordInput(name,purchaseData);
+      let result;
+      try{result=await original(person,name,purchaseData);}
+      catch(e){
+        if(entry)hbPjStatus("RIWAYAT INPUT untuk '"+name+
+          "' tersimpan sebagai PENDING: "+(e.message||String(e)),true);
+        throw e;
+      }
+      if(entry){
+        try{await hbPjFinalize(entry);}
+        catch(e){
+          hbPjStatus("Sheet '"+name+
+            "' sudah dibuat tetapi riwayat/nama varian BELUM TERVERIFIKASI: "+
+            (e.message||String(e)),true);
+          throw new Error("Sheet SUDAH ADA, tetapi input belanja belum terverifikasi: "+
+            (e.message||String(e))+
+            ". JANGAN membuat sheet duplikat. Hubungi Admin.");
+        }
+      }
+      return result;
+    };
+    hbPjWrapped=true;
+    clearInterval(hbPjWrappingTimer);hbPjWrappingTimer=null;
+  },350);
+}
+Office.onReady(info=>{
+  if(info.host!==Office.HostType.Excel)return;
+  const toggle=hbPjEl("packageVariantToggle"),
+    body=hbPjEl("packageVariantBody");
+  if(toggle&&body)toggle.addEventListener("click",async()=>{
+    body.hidden=!body.hidden;
+    toggle.textContent=body.hidden?"Ubah Nama Varian":"Tutup Nama Varian";
+    if(!body.hidden){
+      try{await hbPjLoadVariants();}catch(e){hbPjStatus(e.message||String(e),true);}
+    }
+  });
+  hbPjEl("packageVariantReload")?.addEventListener("click",async()=>{
+    try{await hbPjLoadVariants();}catch(e){hbPjStatus(e.message||String(e),true);}
+  });
+  hbPjEl("packageVariantSearch")?.addEventListener("input",event=>{
+    hbPjVariant.filter=String(event.target.value||"").trim();
+    hbPjRenderVariants();
+  });
+  const form=hbPjEl("newDayForm");
+  if(form)form.addEventListener("submit",event=>{
+    if(hbPjEl("modeShopping")?.checked&&!hbPjWrapped){
+      event.preventDefault();event.stopImmediatePropagation();
+      hbPjStatus("Pencatatan input belanja belum siap; pembuatan sheet DIBATALKAN. Muat ulang add-in.",true);
+    }
+  },true);
+  hbPjInstallCreationWrapper();
+});
