@@ -33,7 +33,11 @@ async function hbUcWriteLog(entry){
       oldName:x.oldName,newName:x.newName})),
     count:entry.cells.length
   });
-  setSetting(HB_UC_LOG,log.slice(-3));
+  const retained=log.slice(-3);
+  if(JSON.stringify(retained).length>15500)
+    throw new Error("Rincian koreksi terlalu besar untuk jurnal workbook. "+
+      "Batalkan atau lakukan per barang.");
+  setSetting(HB_UC_LOG,retained);
   await saveSettings();
 }
 function hbUcSafeLabel(value){
@@ -170,18 +174,18 @@ function hbUcRender(){
       (item.oldQty?item.oldQty+" pcs":"kosong")+
       " (dari stok, bukan nota input asli)";
     card.appendChild(meta);
-    const makeInput=(labelName,value,onInput,kind)=>{
+    const makeInput=(labelName,value,onInput,field)=>{
       const label=document.createElement("label");
       label.textContent=labelName;
       const input=document.createElement("input");
-      input.type=kind;input.value=value;
-      if(kind==="number"){input.min="0";input.step="1";input.inputMode="numeric";}
-      if(kind==="text")input.maxLength=65;
-      if(kind==="number"&&labelName.includes("pcs"))
-        input.placeholder="Kosong jika tidak dibeli";
+      input.type=field==="name"?"text":"number";
+      input.value=value;
+      if(field!=="name"){input.min="0";input.step="1";input.inputMode="numeric";}
+      if(field==="name")input.maxLength=65;
+      if(field==="qty")input.placeholder="Kosong jika tidak dibeli";
       input.addEventListener("input",()=>{
         onInput(input.value);
-        if(labelName.includes("pcs")&&input.value.trim()===""&&item.oldQty>0){
+        if(field==="qty"&&input.value.trim()===""&&item.oldQty>0){
           // Cancelling an incorrectly assigned purchase restores the
           // pre-purchase base cost, including when another product is selected.
           item.costText=String(item.previousCost);
@@ -190,14 +194,13 @@ function hbUcRender(){
         }
         hbUcPreview();
       });
-      input.dataset.field=kind==="text"?"name":
-        labelName.includes("pcs")?"qty":"cost";
+      input.dataset.field=field;
       label.appendChild(input);card.appendChild(label);
     };
-    makeInput("Jumlah belanja yang benar (pcs)",item.qtyText,v=>item.qtyText=v,"number");
-    makeInput("Harga dasar per pcs (Rp)",item.costText,v=>item.costText=v,"number");
+    makeInput("Jumlah belanja yang benar (pcs)",item.qtyText,v=>item.qtyText=v,"qty");
+    makeInput("Harga dasar per pcs (Rp)",item.costText,v=>item.costText=v,"cost");
     if(item.group==="paket")makeInput("Subnama varian paket (GB/hari)",
-      item.nameText,v=>item.nameText=v,"text");
+      item.nameText,v=>item.nameText=v,"name");
     list.appendChild(card);
   }
   if(!visible){
@@ -226,14 +229,15 @@ function hbUcChanges(){
       oldOpening:item.opening,oldEnding:item.ending,previousEnding:item.previous,
       oldWarehouseEnd:item.warehouseEnd});
   }
-  // Two variants cannot become the same name within the same operator.
-  const names=new Map(hbUcState.data.items
-    .filter(x=>x.group==="paket").map(x=>[x.row,x.nameText.trim().toLowerCase()]));
-  for(const item of hbUcState.data.items.filter(x=>x.group==="paket")){
-    const key=(item.operator||"")+"::"+names.get(item.row);
-    if([...hbUcState.data.items].filter(x=>x.group==="paket"&&
-      x.operator===item.operator&&names.get(x.row)===names.get(item.row)).length>1)
-      throw new Error("Dua varian "+item.operator+" mempunyai nama sama. Periksa subnama.");
+  // Reject newly introduced duplicate subnames; leave any existing
+  // legitimate duplicate in a historical workbook untouched.
+  const packages=hbUcState.data.items.filter(x=>x.group==="paket");
+  for(const item of packages.filter(x=>x.nameText!==x.name)){
+    const name=item.nameText.trim().toLowerCase();
+    if(packages.some(other=>other.row!==item.row&&
+      other.operator===item.operator&&other.nameText.trim().toLowerCase()===name))
+      throw new Error("Subnama "+item.operator+" "+item.nameText+
+        " sudah ada pada varian lain.");
   }
   return changes;
 }
@@ -269,6 +273,7 @@ async function hbUcRecover(){
   const allNew=reads.every(({x,value})=>value===x.after);
   const allOld=reads.every(({x,value})=>value===x.before);
   if(allNew){
+    await hbUcVerify(pending); // balance/protection must also be valid
     pending.status="verified";pending.verifiedAt=Date.now();
     await hbUcWriteLog(pending);
     return "Koreksi sebelumnya sudah tersimpan dan terverifikasi.";
@@ -324,9 +329,11 @@ async function hbUcReadChain(order,changed){
           (item.group==="paket"?"B":"C")+item.row),
           x=sh.getRange((item.group==="paket"?"D":"M")+item.row),
           y=sh.getRange((item.group==="paket"?"E":"N")+item.row);
+        const purchase=item.group==="rokok"?sh.getRange("O"+item.row):null;
         a.load("values");b.load("values");x.load("values");
         y.load("values");y.load("formulas");x.load("formulas");
-        return {item,a,b,x,y};
+        if(purchase)purchase.load("values");
+        return {item,a,b,x,y,purchase};
       });
       records.push({id,items});
     }
@@ -335,7 +342,8 @@ async function hbUcReadChain(order,changed){
       group:p.item.group,row:p.item.row,name:String(p.a.values[0][0]??"").trim(),
       cost:hbUcNumber(p.b.values[0][0]),
       start:hbUcNumber(p.x.values[0][0]),end:hbUcNumber(p.y.values[0][0]),
-      endFormula:p.y.formulas[0][0],startFormula:p.x.formulas[0][0]
+      endFormula:p.y.formulas[0][0],startFormula:p.x.formulas[0][0],
+      purchase:p.purchase?hbUcNumber(p.purchase.values[0][0]):0
     }))}));
   });
 }
@@ -425,7 +433,8 @@ async function hbUcPlan(changes,expectedId){
           newer.start,newer.start+delta);
       }
       if(propagateCost){
-        const laterHasOwnPurchase=newer.start-older.end>0;
+        const laterHasOwnPurchase=change.group==="paket"
+          ?newer.start-older.end>0:newer.purchase>0;
         // Stop cost propagation once a later purchase or explicit changed
         // cost occurred. Never overwrite a newer independent purchase price.
         if(laterHasOwnPurchase||newer.cost!==older.cost)propagateCost=false;
@@ -439,8 +448,9 @@ async function hbUcPlan(changes,expectedId){
       }
     }
   }
-  if(cells.length>400)
-    throw new Error("Terlalu banyak sel lintas shift. Koreksi perlu rekonsiliasi Admin.");
+  if(cells.length>120)
+    throw new Error("Koreksi melibatkan terlalu banyak sel lintas shift. "+
+      "Bagi koreksi per barang agar jurnal pengaman tidak melebihi batas.");
   if(!cells.length)throw new Error("Tidak ada nilai yang berubah.");
   const affected=[...new Set(cells.map(x=>x.sheetId))];
   // Check all required formulas BEFORE any write, including for price-only
