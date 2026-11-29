@@ -433,7 +433,10 @@ async function hbUcPlan(changes,expectedId){
         // The later sheet may have its OWN purchases. Preserve them by
         // adding only our delta, provided the old stock carry is nonnegative.
         const otherPurchases=newer.start-older.end;
-        if(!hbUcInt(otherPurchases))
+        // Paket D can include a later purchase; Rokok purchases are
+        // recorded in O, so M MUST exactly equal the previous N.
+        if(!hbUcInt(otherPurchases)||
+           (change.group==="rokok"&&otherPurchases!==0))
           throw new Error("Rantai stok "+change.displayName+
             " tidak sesuai di shift lanjutan; tidak ada data diubah.");
         if(typeof newer.startFormula==="string"&&newer.startFormula.startsWith("="))
