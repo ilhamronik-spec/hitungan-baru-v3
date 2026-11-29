@@ -1,7 +1,7 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.3.13", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.4.5", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
@@ -105,69 +105,147 @@ function hbPjValidateVariant(raw){
     throw new Error("Nama varian harus 1–65 karakter, bukan rumus Excel dan tanpa baris baru.");
   return x;
 }
+// Inline fields in the existing V2 purchase list; don't replace V2's
+// qty/cost controls or send renamed strings as purchasing identities.
+let hbPjInlineLoading=null,hbPjInlineScheduled=false,hbPjInlineGeneration=0;
+function hbPjNormalizeTitle(raw){
+  return String(raw??"").normalize("NFKC").toLocaleLowerCase("id-ID")
+    .replace(/[‐‑‒–—−]/g,"-").replace(/\s+/g,"").trim();
+}
+function hbPjMatchInline(title,rows,rowHint){
+  const normalized=hbPjNormalizeTitle(title);
+  if(!normalized)return null;
+  const matches=rows.filter(x=>{
+    const names=[x.displayName,x.operator?x.operator+" - "+x.name:x.name,
+      x.operator?x.operator+" "+x.name:x.name];
+    return names.some(name=>hbPjNormalizeTitle(name)===normalized);
+  });
+  if(rowHint!==null&&rowHint!==undefined&&rowHint!==""){
+    const hinted=matches.filter(x=>x.row===Number(rowHint));
+    return hinted.length===1?hinted[0]:null;
+  }
+  return matches.length===1?matches[0]:null;
+}
+function hbPjShoppingVisible(){
+  return Boolean(hbPjEl("modeShopping")?.checked&&!hbPjEl("shoppingSection")?.hidden);
+}
+function hbPjPackageTab(){
+  const p=hbPjEl("packageTab"),c=hbPjEl("cigaretteTab");
+  if(c&&(c.getAttribute("aria-selected")==="true"||c.classList.contains("active")))return false;
+  return Boolean(p&&(p.getAttribute("aria-selected")==="true"||p.classList.contains("active")));
+}
 async function hbPjLoadVariants(){
+  if(hbPjInlineLoading)return hbPjInlineLoading;
   if(typeof buildSellingPriceCatalog!=="function")
     throw new Error("Katalog Menu Belanja belum tersedia. Muat ulang add-in.");
-  const result=await Excel.run(async ctx=>{
-    const ss=ctx.workbook.worksheets;
-    ss.load("items/id,items/name,items/position");await ctx.sync();
-    const latest=ss.items.reduce((a,b)=>Number(a.position)<Number(b.position)?a:b);
-    const range=ss.getItem(latest.id).getRange("A5:C75");
-    range.load("values");await ctx.sync();
-    return {id:latest.id,name:latest.name,
-      products:buildSellingPriceCatalog(range.values,5,"paket")};
-  });
-  hbPjVariant.sourceId=result.id;
-  hbPjVariant.sourceName=result.name;
-  hbPjVariant.rows=result.products;
-  hbPjVariant.edits.clear();
-  hbPjRenderVariants();
-  hbPjStatus("Katalog paket sheet terbaru '"+result.name+
-    "'. Nama operator tetap; subnama baru berlaku hanya di SHEET BARU saat paket dibeli.");
+  const generation=hbPjInlineGeneration;
+  const load=(async()=>{
+    const result=await Excel.run(async ctx=>{
+      const sh=ctx.workbook.worksheets.getActiveWorksheet();
+      sh.load("id,name");
+      const range=sh.getRange("A5:C75");
+      range.load("values");await ctx.sync();
+      return {id:sh.id,name:sh.name,
+        products:buildSellingPriceCatalog(range.values,5,"paket")};
+    });
+    if(generation!==hbPjInlineGeneration)return;
+    if(hbPjVariant.sourceId&&hbPjVariant.sourceId!==result.id&&hbPjVariant.edits.size){
+      hbPjStatus("Sheet sumber berubah. Kembali ke '"+hbPjVariant.sourceName+
+        "' untuk melanjutkan isian nama, atau muat ulang panel untuk membatalkan isian.",true);
+      return;
+    }
+    if(hbPjVariant.sourceId!==result.id)hbPjVariant.edits.clear();
+    // Don't carry edits over a changed original product at the same row.
+    for(const [row] of hbPjVariant.edits){
+      const before=hbPjVariant.rows.find(x=>x.row===row);
+      const after=result.products.find(x=>x.row===row);
+      if(!before||!after||before.name!==after.name||before.operator!==after.operator){
+        throw new Error("Katalog paket berubah pada baris "+row+
+          ". Muat ulang panel sebelum membuat sheet baru.");
+      }
+    }
+    hbPjVariant.sourceId=result.id;
+    hbPjVariant.sourceName=result.name;
+    hbPjVariant.rows=result.products;
+    hbPjRenderVariants();
+  })();
+  hbPjInlineLoading=load;
+  try{await load;}finally{
+    if(hbPjInlineLoading===load)hbPjInlineLoading=null;
+    if(generation!==hbPjInlineGeneration)hbPjScheduleInline(true);
+  }
 }
-
 function hbPjRenderVariants(){
-  const list=hbPjEl("packageVariantRows");if(!list)return;
-  list.replaceChildren();
-  const q=hbPjVariant.filter.toLowerCase();
-  const rows=hbPjVariant.rows.filter(x=>(x.displayName||x.name).toLowerCase().includes(q));
-  for(const item of rows){
-    const card=document.createElement("div");card.className="purchase-correction-row";
-    const title=document.createElement("div");title.className="purchase-correction-title";
-    title.textContent=(item.operator?item.operator+" — ":"")+item.name;
-    const note=document.createElement("small");
-    note.textContent="Baris "+item.row+" • operator tidak berubah • hanya sheet berikutnya";
-    const label=document.createElement("label");label.textContent="Nama varian (GB/hari) baru";
+  const list=hbPjEl("productList");if(!list||!hbPjShoppingVisible())return;
+  if(!hbPjPackageTab()){
+    list.querySelectorAll(".hb-pj-inline-variant").forEach(x=>x.remove());
+    return;
+  }
+  if(!hbPjVariant.rows.length)return;
+  const cards=[...list.querySelectorAll(".product-row")];
+  let matched=0,unmatched=0;
+  for(const card of cards){
+    const heading=card.querySelector(".product-name");
+    const item=hbPjMatchInline(heading?.textContent,hbPjVariant.rows,card.dataset.row);
+    const old=card.querySelector(".hb-pj-inline-variant");
+    if(!item){if(old)old.remove();unmatched++;continue;}
+    matched++;
+    const identity=hbPjVariant.sourceId+":"+item.row+":"+item.displayName;
+    if(old&&old.dataset.identity===identity)continue;
+    if(old)old.remove();
+    const label=document.createElement("label");
+    label.className="hb-pj-inline-variant";
+    label.dataset.identity=identity;
+    label.style.cssText="display:block;margin:8px 0 6px;font-size:12px;line-height:1.35;font-weight:600";
+    label.textContent="Nama varian (ubah jika perlu)";
     const input=document.createElement("input");
-    input.type="text";input.maxLength=65;
-    input.value=hbPjVariant.edits.has(item.row)?
-      hbPjVariant.edits.get(item.row):item.name;
-    input.dataset.row=String(item.row);
-    // Capture every keystroke: pressing Enter to create a shift may bypass
-    // a delayed blur/change event in the embedded Excel taskpane.
+    input.type="text";input.maxLength=65;input.autocomplete="off";
+    input.setAttribute("aria-label","Nama varian "+item.displayName);
+    input.style.cssText="display:block;width:100%;box-sizing:border-box;min-width:0;margin-top:4px";
+    input.value=hbPjVariant.edits.get(item.row)??item.name;
+    input.defaultValue=item.name;
+    // Setting defaultValue can change a pristine input's value in browsers.
+    input.value=hbPjVariant.edits.get(item.row)??item.name;
     input.addEventListener("input",()=>{
-      if(input.value!==item.name)hbPjVariant.edits.set(item.row,input.value);
-      else hbPjVariant.edits.delete(item.row);
+      if(input.value===item.name)hbPjVariant.edits.delete(item.row);
+      else hbPjVariant.edits.set(item.row,input.value);
+      input.setCustomValidity("");
+      hbPjStatus(hbPjVariant.edits.size?
+        hbPjVariant.edits.size+" nama paket diubah; berlaku saat paket tersebut dibeli.":
+        "Nama varian boleh dibiarkan seperti semula.");
     });
     input.addEventListener("change",()=>{
       try{
-        const name=hbPjValidateVariant(input.value);
-        if(name===item.name)hbPjVariant.edits.delete(item.row);
-        else hbPjVariant.edits.set(item.row,name);
-        hbPjStatus("Perubahan varian disiapkan: "+hbPjVariant.edits.size+
-          " paket. Nama baru akan diterapkan saat paket dibeli pada sheet berikutnya.");
-      }catch(e){
-        hbPjStatus(e.message,true);
-        input.value=item.name;
-        hbPjVariant.edits.delete(item.row);
-      }
+        const value=hbPjValidateVariant(input.value);
+        input.value=value;input.setCustomValidity("");
+        if(value===item.name)hbPjVariant.edits.delete(item.row);
+        else hbPjVariant.edits.set(item.row,value);
+      }catch(e){input.setCustomValidity(e.message);hbPjStatus(e.message,true);}
     });
-    label.appendChild(input);card.append(title,note,label);list.appendChild(card);
+    // Enter inside a rename field must not accidentally submit a new shift.
+    input.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();input.blur();}});
+    label.appendChild(input);
+    const meta=card.querySelector(".product-meta");
+    const fields=card.querySelector(".purchase-fields");
+    if(fields&&fields.parentElement===card)card.insertBefore(label,fields);
+    else if(meta)meta.insertAdjacentElement("afterend",label);
+    else card.appendChild(label);
   }
-  if(!rows.length){
-    const p=document.createElement("p");p.className="security-note";
-    p.textContent="Paket tidak ditemukan.";list.appendChild(p);
-  }
+  if(unmatched)hbPjStatus("Nama varian tersedia pada "+matched+
+    " paket; "+unmatched+" baris belum cocok dengan katalog. Muat ulang daftar barang.",true);
+}
+function hbPjScheduleInline(reload=false){
+  if(reload)hbPjInlineGeneration++;
+  if(hbPjInlineScheduled)return;
+  hbPjInlineScheduled=true;
+  setTimeout(async()=>{
+    hbPjInlineScheduled=false;
+    if(!hbPjShoppingVisible()||!hbPjPackageTab())return;
+    try{
+      if(!hbPjVariant.rows.length||reload)await hbPjLoadVariants();
+      else hbPjRenderVariants();
+    }catch(e){hbPjStatus(e.message||String(e),true);}
+  },0);
 }
 function hbPjEditsForPurchase(sourceName,purchases){
   if(!hbPjVariant.edits.size)return [];
@@ -209,7 +287,14 @@ async function hbPjRecordInput(targetName,purchaseData){
   });
   if(source.rows.some(x=>!x.name))
     throw new Error("Nama barang belanja tidak lengkap pada sheet sumber.");
+  if(hbPjVariant.edits.size&&String(source.id)!==String(hbPjVariant.sourceId))
+    throw new Error("Sheet sumber tidak sama dengan isian nama paket. Muat ulang panel.");
   const variants=hbPjEditsForPurchase(source.name,rows);
+  for(const change of variants){
+    const actual=source.rows.find(x=>x.group==="paket"&&x.row===change.row);
+    if(!actual||actual.name!==change.oldName)
+      throw new Error("Nama asli paket pada baris "+change.row+" berubah. Muat ulang daftar.");
+  }
   if(hbPjRead().some(x=>x.targetName===targetName&&x.status!=="cancelled"))
     throw new Error("Catatan input belanja untuk '"+targetName+
       "' sudah ada. Jangan buat sheet duplikat.");
@@ -303,6 +388,8 @@ async function hbPjFinalize(entry){
   entry.status="verified";entry.verifiedAt=Date.now();
   await hbPjSave(entry);
   hbPjVariant.edits.clear();
+  hbPjVariant.rows=[];hbPjVariant.sourceId="";hbPjVariant.sourceName="";
+  hbPjEl("productList")?.querySelectorAll(".hb-pj-inline-variant").forEach(x=>x.remove());
   hbPjStatus("TERVERIFIKASI: "+entry.rows.length+
     " jenis belanja asli tercatat untuk '"+entry.targetName+
     "'; "+entry.variants.length+" nama varian baru diterapkan.");
@@ -367,26 +454,25 @@ function hbPjInstallCreationWrapper(){
 }
 Office.onReady(info=>{
   if(info.host!==Office.HostType.Excel)return;
-  const toggle=hbPjEl("packageVariantToggle"),
-    body=hbPjEl("packageVariantBody");
-  if(toggle&&body)toggle.addEventListener("click",async()=>{
-    body.hidden=!body.hidden;
-    toggle.textContent=body.hidden?"Ubah Nama Varian":"Tutup Nama Varian";
-    if(!body.hidden){
-      try{
-        // Collapsing and reopening the editor must not delete staged names.
-        if(!hbPjVariant.rows.length)await hbPjLoadVariants();
-        else hbPjRenderVariants();
-      }catch(e){hbPjStatus(e.message||String(e),true);}
+  const list=hbPjEl("productList"),shopping=hbPjEl("shoppingSection");
+  if(list&&shopping){
+    const watch=new MutationObserver(()=>hbPjScheduleInline());
+    watch.observe(list,{childList:true,subtree:true});
+    watch.observe(shopping,{attributes:true,attributeFilter:["hidden"]});
+    for(const id of ["packageTab","cigaretteTab"]){
+      const tab=hbPjEl(id);
+      if(tab)watch.observe(tab,{attributes:true,attributeFilter:["class","aria-selected"]});
     }
-  });
-  hbPjEl("packageVariantReload")?.addEventListener("click",async()=>{
-    try{await hbPjLoadVariants();}catch(e){hbPjStatus(e.message||String(e),true);}
-  });
-  hbPjEl("packageVariantSearch")?.addEventListener("input",event=>{
-    hbPjVariant.filter=String(event.target.value||"").trim();
-    hbPjRenderVariants();
-  });
+    hbPjEl("modeShopping")?.addEventListener("change",()=>hbPjScheduleInline(true));
+    hbPjEl("reloadProducts")?.addEventListener("click",()=>hbPjScheduleInline(true));
+    // Re-read on a real worksheet change; preserve unsaved names for the
+    // original worksheet, and verify source identity before writing.
+    Excel.run(async ctx=>{
+      ctx.workbook.worksheets.onActivated.add(()=>hbPjScheduleInline(true));
+      await ctx.sync();
+    }).catch(()=>{});
+    hbPjScheduleInline(true);
+  }
   const form=hbPjEl("newDayForm");
   if(form)form.addEventListener("submit",event=>{
     if(hbPjEl("modeShopping")?.checked&&!hbPjWrapped){

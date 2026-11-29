@@ -17,14 +17,14 @@
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
     <script src="./purchase-correction-unified.js?v=6.4.2" defer></script>
-    <script src="./purchase-entry-journal.js?v=6.3.13" defer></script>
+    <script src="./purchase-entry-journal.js?v=6.4.5" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.4</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.5</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -233,22 +233,7 @@
 
           <div id="productSummary" class="product-summary"></div>
           <div id="productList" class="product-list" aria-live="polite"></div>
-          <section id="packageVariantSection" class="shopping-section" aria-label="Ubah Nama Varian Paket">
-            <div class="shopping-heading">
-              <div>
-                <h3>Ubah Nama Varian Paket</h3>
-                <p class="security-note">Contoh AXIS 5GB/2H → 6GB/2H. Hanya subnama varian, bukan operator. Berlaku di sheet baru jika paket ikut dibeli.</p>
-              </div>
-              <button id="packageVariantToggle" class="secondary-button" type="button">Ubah Nama Varian</button>
-            </div>
-            <div id="packageVariantBody" hidden>
-              <p id="packageVariantStatus" class="security-note" role="status" aria-live="polite">Tidak ada perubahan nama paket.</p>
-              <button id="packageVariantReload" class="secondary-button" type="button">Muat Ulang Katalog Paket</button>
-              <label for="packageVariantSearch">Cari operator atau varian paket</label>
-              <input id="packageVariantSearch" type="search" autocomplete="off" placeholder="Cari AXIS, SMARTFREN, 5GB..." />
-              <div id="packageVariantRows" class="purchase-correction-list"></div>
-            </div>
-          </section>
+          <p id="packageVariantStatus" class="security-note" role="status" aria-live="polite">Nama varian dapat diedit langsung di tiap paket saat belanja.</p>
         </section>
 
         <button id="repairStorageFormulas" class="secondary-button" type="button">
