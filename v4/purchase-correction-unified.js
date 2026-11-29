@@ -349,3 +349,280 @@ function hbUcAddCell(cells,id,address,before,after){
     throw new Error("Duplikat sel koreksi: "+key);
   cells.push({sheetId:id,address,before,after});
 }
+
+async function hbUcPlan(changes,expectedId){
+  const data=await hbUcInspect();
+  if(!data||String(data.targetId)!==String(expectedId))
+    throw new Error("Sheet belanja terakhir berubah. Muat ulang koreksi.");
+  const byKey=new Map(data.items.map(x=>[x.group+":"+x.row,x]));
+  const cells=[],order=[data.targetId,...data.newerIds.slice().reverse()];
+  const chain=await hbUcReadChain(order,changes);
+  for(const change of changes){
+    const actual=byKey.get(change.group+":"+change.row);
+    if(!actual||actual.name!==change.oldName||
+      actual.oldQty!==change.oldQty||actual.cost!==change.oldCost||
+      actual.previousCost!==change.previousCost)
+      throw new Error("Barang "+change.displayName+
+        " berubah sejak dibuka. Muat ulang Koreksi Belanja.");
+    const delta=change.delta,addrStart=change.group==="paket"?"D":"M",
+      addrEnd=change.group==="paket"?"E":"N",
+      addrCost=change.group==="paket"?"B":"C";
+    const start=chain[0].items.find(x=>x.row===change.row&&x.group===change.group);
+    if(!start||start.name!==change.oldName||start.cost!==change.oldCost)
+      throw new Error("Nama/harga dasar di "+change.row+" sudah berubah.");
+    if(change.group==="paket"){
+      if(start.start!==actual.opening||start.end!==actual.ending||
+         actual.opening-actual.previous!==actual.oldQty)
+        throw new Error("Stok Paket "+change.displayName+
+          " berbeda dari selisih sebelumnya. Koreksi dihentikan.");
+      if(delta!==0){
+        if(!String(start.endFormula||"").startsWith("="))
+          throw new Error("Rumus stok akhir E"+change.row+" tidak ada; perbaiki melalui Admin.");
+        if(start.start+delta<0||start.end+delta<0)
+          throw new Error("Belanja yang dibatalkan melebihi stok Paket "+change.displayName+
+            ". Tidak aman mengurangi stok; periksa penjualan.");
+        hbUcAddCell(cells,data.targetId,"D"+change.row,start.start,start.start+delta);
+      }
+    }else{
+      if(start.end!==actual.warehouseEnd)
+        throw new Error("Stok gudang Rokok "+change.displayName+" berubah.");
+      if(delta!==0){
+        if(!String(start.endFormula||"").startsWith("="))
+          throw new Error("Rumus stok gudang N"+change.row+" tidak ada.");
+        if(start.end+delta<0)
+          throw new Error("Stok Rokok "+change.displayName+" menjadi minus.");
+        hbUcAddCell(cells,data.targetId,"O"+change.row,actual.oldQty,change.newQty);
+      }
+    }
+    if(change.newCost!==change.oldCost)
+      hbUcAddCell(cells,data.targetId,addrCost+change.row,
+        change.oldCost,change.newCost);
+    if(change.newName!==change.oldName){
+      if(change.group!=="paket")
+        throw new Error("Nama Rokok tidak dapat diubah lewat Koreksi Belanja.");
+      hbUcAddCell(cells,data.targetId,"A"+change.row,change.oldName,change.newName);
+    }
+    let propagateCost=change.newCost!==change.oldCost;
+    let propagateName=change.newName!==change.oldName;
+    for(let j=1;j<chain.length;j++){
+      const older=chain[j-1].items.find(x=>x.group===change.group&&x.row===change.row);
+      const newer=chain[j].items.find(x=>x.group===change.group&&x.row===change.row);
+      if(!older||!newer)throw new Error("Baris "+change.row+" tidak ditemukan antarshift.");
+      if(delta!==0){
+        // The later sheet may have its OWN purchases. Preserve them by
+        // adding only our delta, provided the old stock carry is nonnegative.
+        const otherPurchases=newer.start-older.end;
+        if(!hbUcInt(otherPurchases))
+          throw new Error("Rantai stok "+change.displayName+
+            " tidak sesuai di shift lanjutan; tidak ada data diubah.");
+        if(typeof newer.startFormula==="string"&&newer.startFormula.startsWith("="))
+          throw new Error("Stok awal shift lanjutan "+change.row+" berupa rumus.");
+        if(!String(newer.endFormula||"").startsWith("="))
+          throw new Error("Rumus stok akhir shift lanjutan "+change.row+" hilang.");
+        if(newer.start+delta<0||newer.end+delta<0)
+          throw new Error("Stok pada shift lanjutan akan minus: "+change.displayName);
+        hbUcAddCell(cells,chain[j].id,addrStart+change.row,
+          newer.start,newer.start+delta);
+      }
+      if(propagateCost){
+        const laterHasOwnPurchase=newer.start-older.end>0;
+        // Stop cost propagation once a later purchase or explicit changed
+        // cost occurred. Never overwrite a newer independent purchase price.
+        if(laterHasOwnPurchase||newer.cost!==older.cost)propagateCost=false;
+        else hbUcAddCell(cells,chain[j].id,addrCost+change.row,
+          newer.cost,change.newCost);
+      }
+      if(propagateName){
+        if(newer.name!==older.name)propagateName=false;
+        else hbUcAddCell(cells,chain[j].id,"A"+change.row,
+          newer.name,change.newName);
+      }
+    }
+  }
+  if(cells.length>400)
+    throw new Error("Terlalu banyak sel lintas shift. Koreksi perlu rekonsiliasi Admin.");
+  if(!cells.length)throw new Error("Tidak ada nilai yang berubah.");
+  const affected=[...new Set(cells.map(x=>x.sheetId))];
+  // Check all required formulas BEFORE any write, including for price-only
+  // corrections. Balance must not silently stop recalculating.
+  await Excel.run(async ctx=>{
+    const reads=[];
+    for(const id of affected){
+      const sh=ctx.workbook.worksheets.getItem(id);
+      for(const address of ["G275","D275"]){
+        const r=sh.getRange(address);r.load("formulas");reads.push({id,address,r});
+      }
+    }
+    await ctx.sync();
+    for(const {id,address,r} of reads)
+      if(!String(r.formulas[0][0]||"").startsWith("="))
+        throw new Error("Rumus balance "+address+" hilang di salah satu sheet. "+
+          "Koreksi tidak dilakukan agar keuangan tetap konsisten.");
+  });
+  return {id:"hbuc-"+data.targetId+"-"+Date.now(),
+    targetId:data.targetId,targetName:data.targetName,
+    previousId:data.previousId,newerIds:data.newerIds,
+    cells,changes,at:Date.now(),status:"pending"};
+}
+async function hbUcApply(plan){
+  const password=requireSecret();
+  return Excel.run(async ctx=>{
+    const list=ctx.workbook.worksheets;
+    list.load("items/id,items/position");
+    await ctx.sync();
+    const sorted=[...list.items].sort((a,b)=>a.position-b.position);
+    const index=sorted.findIndex(x=>String(x.id)===plan.targetId);
+    if(index<0||!sorted[index+1]||String(sorted[index+1].id)!==plan.previousId||
+       JSON.stringify(sorted.slice(0,index).map(x=>String(x.id)))!==
+       JSON.stringify(plan.newerIds))
+      throw new Error("Susunan shift berubah. Koreksi tidak diterapkan.");
+    const targets=[...new Set(plan.cells.map(x=>x.sheetId))].map(id=>{
+      const sh=list.getItem(id);
+      sh.load("name,protection/protected");
+      const flag=sh.getRange("A1");flag.format.protection.load("locked");
+      const cells=plan.cells.filter(x=>x.sheetId===id).map(x=>{
+        const r=sh.getRange(x.address);
+        r.load("values");r.load("formulas");
+        return {...x,r};
+      });
+      return {id,sh,flag,cells,unprotected:false};
+    });
+    await ctx.sync();
+    for(const group of targets){
+      if(!group.sh.protection.protected)
+        throw new Error("Sheet "+group.sh.name+" sedang terbuka. "+
+          "Admin perlu menguncinya sebelum koreksi otomatis.");
+      for(const item of group.cells){
+        if(item.r.values[0][0]!==item.before)
+          throw new Error("Isi sel "+group.sh.name+"!"+item.address+
+            " sudah berubah. Muat ulang koreksi.");
+        if(typeof item.r.formulas[0][0]==="string"&&
+           item.r.formulas[0][0].startsWith("="))
+          throw new Error("Sel "+item.address+" merupakan rumus dan tidak boleh ditimpa.");
+      }
+    }
+    let failure=null;
+    try{
+      for(const group of targets){
+        group.unprotected=true;
+        group.sh.protection.unprotect(password);
+      }
+      await ctx.sync();
+      for(const group of targets)
+        for(const item of group.cells)item.r.values=[[item.after]];
+      await ctx.sync();
+      for(const group of targets)group.sh.calculate(true);
+      await ctx.sync();
+    }catch(e){failure=e;}
+    finally{
+      for(const group of targets){
+        if(!group.unprotected)continue;
+        try{
+          const full=group.flag.format.protection.locked===true;
+          group.sh.protection.protect({
+            selectionMode:full?Excel.ProtectionSelectionMode.none:
+              Excel.ProtectionSelectionMode.unlocked,
+            allowFormatCells:false,allowFormatColumns:false,
+            allowFormatRows:false,allowInsertColumns:false,allowInsertRows:false,
+            allowDeleteColumns:false,allowDeleteRows:false
+          },password);
+          await ctx.sync();
+        }catch(e){
+          throw new Error("PROTEKSI GAGAL DIPULIHKAN pada "+group.sh.name+
+            ". Jangan lanjutkan transaksi; hubungi Admin. "+
+            (e.message||String(e)));
+        }
+      }
+    }
+    if(failure)throw failure;
+  });
+}
+async function hbUcVerify(plan){
+  return Excel.run(async ctx=>{
+    const changed=plan.cells.map(x=>{
+      const r=ctx.workbook.worksheets.getItem(x.sheetId).getRange(x.address);
+      r.load("values");return {...x,r};
+    });
+    const balance=[...new Set(plan.cells.map(x=>x.sheetId))].map(id=>{
+      const sh=ctx.workbook.worksheets.getItem(id);
+      sh.load("name,protection/protected");
+      const g=sh.getRange("G275"),d=sh.getRange("D275");
+      g.load("values");g.load("formulas");
+      d.load("values");d.load("formulas");
+      return {sh,g,d};
+    });
+    await ctx.sync();
+    for(const x of changed)
+      if(x.r.values[0][0]!==x.after)
+        throw new Error("Koreksi stok/harga/nama belum tersimpan di "+
+          x.address+". Jangan mengulangi sebelum pemeriksaan.");
+    for(const {sh,g,d} of balance){
+      if(!sh.protection.protected)
+        throw new Error("Proteksi sheet "+sh.name+" belum kembali.");
+      if(!String(g.formulas[0][0]||"").startsWith("=")||
+         !String(d.formulas[0][0]||"").startsWith("=")||
+         !Number.isFinite(g.values[0][0])||
+         !Number.isFinite(d.values[0][0]))
+        throw new Error("Rumus atau hasil balance pada "+sh.name+" belum sesuai.");
+    }
+    return {changed:changed.length,sheets:balance.length};
+  });
+}
+async function hbUcSubmit(){
+  if(hbUcBusy())return hbUcMessage("Masih ada proses lain; koreksi tidak dimulai.",true);
+  if(!hbUcState.data)return hbUcMessage("Buka dahulu Koreksi Belanja.",true);
+  if(!hbUcEl("purchaseCorrectionConfirm")?.checked)
+    return hbUcMessage("Centang konfirmasi koreksi terlebih dahulu.",true);
+  let changes;
+  try{changes=hbUcChanges();}catch(e){return hbUcMessage(e.message||String(e),true);}
+  if(!changes.length)return hbUcMessage("Tidak ada yang dikoreksi.",true);
+  hbUcState.busy=true;
+  const button=hbUcEl("purchaseCorrectionApply");if(button)button.disabled=true;
+  let ownPipeline=false;
+  try{
+    if(typeof refreshShiftSettingsFromWorkbook==="function")
+      await refreshShiftSettingsFromWorkbook();
+    await hbUcRecover();
+    if(hbUcPending())throw new Error("Masih ada koreksi sebelumnya yang belum terverifikasi.");
+    const plan=await hbUcPlan(changes,hbUcState.data.targetId);
+    if(typeof hbShiftPipelineBusy!=="undefined"){
+      if(hbShiftPipelineBusy)throw new Error("Sedang membuat shift baru.");
+      hbShiftPipelineBusy=true;ownPipeline=true;
+    }
+    await hbUcWriteLog(plan);
+    hbUcMessage("Menyimpan stok, harga dasar, dan nama varian; memverifikasi balance...");
+    await hbUcApply(plan);
+    await hbUcVerify(plan);
+    plan.status="verified";plan.verifiedAt=Date.now();
+    await hbUcWriteLog(plan);
+    hbUcEl("purchaseCorrectionConfirm").checked=false;
+    hbUcState.data=await hbUcInspect();
+    hbUcRender();
+    hbUcMessage("KOREKSI TERVERIFIKASI: "+changes.length+
+      " barang, "+plan.cells.length+" sel, pada "+[...new Set(plan.cells.map(x=>x.sheetId))].length+
+      " shift. Koreksi harga dasar dan stok telah disimpan; balance dihitung ulang.");
+  }catch(e){
+    hbUcMessage("KOREKSI BELUM SELESAI: "+(e.message||String(e))+
+      ". Jangan kirim ulang sebelum diperiksa.",true);
+  }finally{
+    if(ownPipeline)hbShiftPipelineBusy=false;
+    hbUcState.busy=false;
+    if(button)button.disabled=false;
+  }
+}
+Office.onReady(info=>{
+  if(info.host!==Office.HostType.Excel)return;
+  const toggle=hbUcEl("purchaseCorrectionToggle"),
+    body=hbUcEl("purchaseCorrectionBody");
+  if(toggle&&body)toggle.addEventListener("click",async()=>{
+    body.hidden=!body.hidden;
+    toggle.textContent=body.hidden?"Buka Koreksi":"Tutup Koreksi";
+    if(!body.hidden)await hbUcLoad();
+  });
+  hbUcEl("purchaseCorrectionReload")?.addEventListener("click",hbUcLoad);
+  hbUcEl("purchaseCorrectionApply")?.addEventListener("click",hbUcSubmit);
+  hbUcEl("purchaseCorrectionSearch")?.addEventListener("input",event=>{
+    hbUcState.filter=String(event.target.value||"").trim();
+    hbUcRender();
+  });
+});
