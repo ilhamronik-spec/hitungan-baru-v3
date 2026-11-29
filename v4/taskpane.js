@@ -31,6 +31,23 @@ function loadV2(){
   document.head.appendChild(s);
 }
 
+// V6.4.6: reset previous-shift transaction inputs on the new sheet only.
+const HB_NEW_SHIFT_CLEAR_RANGES=["K7:K14","K31:K49"];
+async function hbClearNewShiftInputs(ctx,sh,expectedName){
+  if(sh.name!==expectedName)throw new Error("Reset K dibatalkan: identitas sheet baru tidak cocok.");
+  const ranges=HB_NEW_SHIFT_CLEAR_RANGES.map(address=>({address,range:sh.getRange(address)}));
+  for(const {range} of ranges)range.clear(Excel.ClearApplyTo.contents);
+  await ctx.sync();
+  for(const {range} of ranges)range.load("values,formulas");
+  await ctx.sync();
+  for(const {address,range} of ranges){
+    const isBlank=grid=>grid.every(row=>row.every(v=>v===""||v===null));
+    if(!isBlank(range.values)||!isBlank(range.formulas))
+      throw new Error("Sheet '"+expectedName+"' sudah dibuat tetapi "+address+
+        " belum kosong. Jangan buat sheet duplikat; periksa melalui Admin.");
+  }
+}
+
 function installWrappers(){
   if(typeof createNewDaySheet!=="function") return setSecurityStatus("Fungsi V2 tidak ditemukan.",true);
   const originalCreate=createNewDaySheet;
@@ -115,6 +132,7 @@ function installWrappers(){
         // The new sheet may be cloned from a full-locked sheet with ";;;".
         // Restore readable number text and unmask only the current work shift.
         await restoreMinesReadableNumbers(c,newest,true);
+        await hbClearNewShiftInputs(c,newest,sheetName);
         newest.calculate(true);
         if(isGlobalUnlockMode()){
           // Mode admin persisten: sheet lama dan baru harus tetap terbuka.
