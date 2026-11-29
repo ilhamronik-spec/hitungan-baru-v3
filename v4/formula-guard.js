@@ -978,6 +978,158 @@ async function hbVerifySourceFormulas(blockCreation=false){
   }
 }
 
+
+// V6.4.3: explicit ADMIN reconciliation of the active sheet's static L79.
+// Uses the corrected preceding shift's closing stock, not inferred purchases.
+let hbL79Pending=null;
+const HB_L79_LABEL="PERIKSA ULANG ANOMALI & WARNA";
+function hbL79Notice(message,confirm=false){
+  const el=document.getElementById("hbL79Notice");
+  if(el){el.hidden=!message;el.textContent=message;}
+  const btn=document.getElementById("formulaRecheckBtn");
+  if(btn)btn.textContent=confirm?"KONFIRMASI HITUNG ULANG L79":HB_L79_LABEL;
+}
+function hbL79Num(value,label,blankZero=false){
+  if(blankZero&&(value===""||value===null))return 0;
+  if(typeof value!=="number"||!Number.isFinite(value)||Math.abs(value)>Number.MAX_SAFE_INTEGER)
+    throw new Error(label+" bukan angka valid.");
+  return value;
+}
+function hbL79Compute(oldGrid,newGrid,catalog){
+  const oldItems=catalog(oldGrid.map(x=>x.slice(0,3)),5,"paket");
+  const newItems=catalog(newGrid.map(x=>x.slice(0,3)),5,"paket");
+  const older=new Map(oldItems.map(x=>[x.row,x]));
+  const newer=new Map(newItems.map(x=>[x.row,x]));
+  if(!older.size||!newer.size)throw new Error("Katalog Paket tidak ditemukan.");
+  const detail=[];
+  let raw=0;
+  for(const row of new Set([...older.keys(),...newer.keys()])){
+    const a=older.get(row),b=newer.get(row);
+    const stock=hbL79Num(oldGrid[row-5][4],"Stok akhir sebelumnya E"+row,true);
+    if(stock<0||!Number.isSafeInteger(stock))throw new Error("Stok sebelumnya E"+row+" tidak valid.");
+    if(!a||!b){
+      if(stock!==0)throw new Error("Varian baris "+row+" tidak cocok antarshift. Periksa katalog.");
+      continue;
+    }
+    const oldCost=hbL79Num(oldGrid[row-5][1],"Harga dasar sebelumnya B"+row);
+    const newCost=hbL79Num(newGrid[row-5][1],"Harga dasar aktif B"+row);
+    if(oldCost<=0||newCost<=0||a.operator!==b.operator)
+      throw new Error("Harga dasar/operator baris "+row+" tidak cocok antarshift.");
+    const amount=stock*(oldCost-newCost);
+    raw+=amount;
+    if(!Number.isFinite(raw)||Math.abs(raw)>Number.MAX_SAFE_INTEGER)
+      throw new Error("Total selisih di luar batas angka aman.");
+    detail.push([row,a.name,b.name,a.operator,stock,oldCost,newCost,amount]);
+  }
+  // Block a nonzero carry which is not recognized by either product catalog.
+  for(let row=6;row<=75;row++){
+    if(older.has(row)||newer.has(row))continue;
+    const x=oldGrid[row-5][4];
+    if(typeof x==="number"&&x!==0)
+      throw new Error("Stok E"+row+" tidak memiliki varian Paket yang valid.");
+  }
+  return {total:Math.round(raw),detail,changed:detail.filter(x=>x[7]!==0).length};
+}
+async function hbL79Check(){
+  if(typeof adminSessionAuthenticated==="undefined"||!adminSessionAuthenticated){
+    hbL79Pending=null;hbL79Notice("");return;
+  }
+  if(typeof buildSellingPriceCatalog!=="function")
+    throw new Error("Katalog Paket belum siap. Buka ulang add-in.");
+  if(typeof hbShiftPipelineBusy==="undefined"||hbShiftPipelineBusy||
+     (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
+     (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
+     (typeof adminGlobalUnmaskBusy!=="undefined"&&adminGlobalUnmaskBusy))
+    throw new Error("Proses workbook lain sedang berjalan; coba lagi.");
+  hbShiftPipelineBusy=true;
+  try{
+    const result=await Excel.run(async ctx=>{
+      const sheets=ctx.workbook.worksheets,active=sheets.getActiveWorksheet();
+      sheets.load("items/id,items/name,items/position");
+      active.load("id,name,protection/protected");
+      await ctx.sync();
+      const order=[...sheets.items].sort((a,b)=>a.position-b.position);
+      const index=order.findIndex(x=>x.id===active.id);
+      if(index<0||!order[index+1])throw new Error("Tidak ada sheet shift sebelumnya di sebelah kanan sheet aktif.");
+      const prev=sheets.getItem(order[index+1].id);
+      const old=prev.getRange("A5:E75"),now=active.getRange("A5:E75");
+      const sel=active.getRange("L79"),d=active.getRange("D276"),g=active.getRange("G275");
+      const header=active.getRange("L78");
+      for(const r of [old,now,sel,d,g,header])r.load("values");
+      for(const r of [sel,d,g])r.load("formulas");
+      await ctx.sync();
+      if(String(header.values[0][0]).trim().toUpperCase()!=="PAKET")
+        throw new Error("L78 bukan judul PAKET; sheet tidak sesuai template.");
+      if(String(sel.formulas[0][0]).startsWith("="))
+        throw new Error("L79 merupakan rumus; tidak boleh ditimpa.");
+      const before=hbL79Num(sel.values[0][0],"L79",true);
+      const formulaCheck=(r,label)=>{
+        const f=String(r.formulas[0][0]).toUpperCase().replace(/\$/g,"").replace(/\s/g,"");
+        if(!f.startsWith("=")||!/\bL79\b/.test(f))throw new Error("Rumus "+label+" tidak memakai L79.");
+        return f;
+      };
+      const fd=formulaCheck(d,"D276"),fg=formulaCheck(g,"G275");
+      const bd=hbL79Num(d.values[0][0],"D276"),bg=hbL79Num(g.values[0][0],"G275");
+      const calc=hbL79Compute(old.values,now.values,buildSellingPriceCatalog);
+      const key=JSON.stringify([active.id,order[index+1].id,before,fd,fg,bd,bg,calc.detail]);
+      const info={name:active.name,previous:order[index+1].name,before,after:calc.total,changed:calc.changed};
+      if(before===calc.total)return {...info,state:"same"};
+      if(!hbL79Pending||hbL79Pending.key!==key||Date.now()-hbL79Pending.at>120000){
+        hbL79Pending={key,at:Date.now()};
+        return {...info,state:"preview"};
+      }
+      if(!adminSessionAuthenticated)throw new Error("Sesi Admin berakhir.");
+      // Never unprotect or re-protect a sheet here. Existing Admin unlock
+      // tools preserve the workbook's own protection/relock policy.
+      if(active.protection.protected)return {...info,state:"locked"};
+      // Recheck the active identity and protection before making a single write.
+      const check=sheets.getActiveWorksheet();
+      check.load("id,protection/protected");
+      await ctx.sync();
+      if(check.id!==active.id||check.protection.protected)
+        throw new Error("Sheet aktif atau proteksi berubah; ulangi pemeriksaan.");
+      const previousValue=sel.values[0][0];
+      let attempted=false;
+      try{
+        attempted=true;
+        sel.values=[[calc.total]];
+        active.calculate(true);
+        await ctx.sync();
+        for(const r of [sel,d,g])r.load("values,formulas");
+        await ctx.sync();
+        const delta=calc.total-before;
+        if(sel.values[0][0]!==calc.total||formulaCheck(d,"D276")!==fd||formulaCheck(g,"G275")!==fg||
+           Math.abs(hbL79Num(d.values[0][0],"D276")-(bd+delta))>0.01||
+           Math.abs(hbL79Num(g.values[0][0],"G275")-(bg+delta))>0.01)
+          throw new Error("Hasil balance tidak cocok dengan perubahan L79.");
+        return {...info,state:"saved",d:d.values[0][0],g:g.values[0][0]};
+      }catch(e){
+        if(attempted){
+          try{
+            sel.values=[[previousValue]];
+            active.calculate(true);await ctx.sync();
+            sel.load("values");await ctx.sync();
+            if(sel.values[0][0]!==previousValue)throw new Error("Nilai lama belum terverifikasi.");
+          }catch(restore){throw new Error("PERINGATAN: pemulihan L79 belum terverifikasi. Periksa sheet "+active.name+" secara manual. "+(restore.message||restore));}
+        }
+        throw new Error("Koreksi L79 dibatalkan dan nilai lama dikembalikan: "+(e.message||e));
+      }
+    });
+    const rp=n=>"Rp"+n.toLocaleString("id-ID");
+    const prefix=result.name+" (stok akhir "+result.previous+") — L79 "+rp(result.before)+" → "+rp(result.after)+". ";
+    if(result.state==="preview"){
+      hbL79Notice(prefix+result.changed+" varian memengaruhi selisih. Pastikan stok sebelumnya sudah benar. Tekan tombol sekali lagi dalam 2 menit untuk menyimpan.",true);
+    }else if(result.state==="locked"){
+      hbL79Pending=null;
+      hbL79Notice(prefix+"Sheet masih terkunci. Gunakan Buka Sheet Aktif atau BUKA SEMUA SHEET dari Admin, lalu periksa ulang.",false);
+    }else{
+      hbL79Pending=null;
+      hbL79Notice(prefix+(result.state==="saved"?"Tersimpan dan balance terverifikasi. D276 "+rp(result.d)+"; G275 "+rp(result.g)+".":"Sudah sesuai; tidak ada data diubah."));
+    }
+  }catch(e){hbL79Pending=null;throw e;}
+  finally{hbShiftPipelineBusy=false;}
+}
+
 Office.onReady(info=>{
   if(info.host!==Office.HostType.Excel)return;
   const recheck=document.getElementById("formulaRecheckBtn");
@@ -988,6 +1140,7 @@ Office.onReady(info=>{
       const result=await hbVerifySourceFormulas(false);
       if(typeof setSecurityStatus==="function"&&!result.issues.length)
         setSecurityStatus("PEMERIKSAAN ULANG LOLOS — semua penanda hitam-merah lama yang ditemukan telah dipulihkan.",false);
+      try{await hbL79Check();}catch(e){hbL79Notice("L79 tidak diperbarui: "+(e.message||String(e)));}
     }catch(e){
       hbRenderFormulaAuditUnavailable(e);
       if(typeof setSecurityStatus==="function")
