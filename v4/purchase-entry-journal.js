@@ -136,6 +136,12 @@ function hbPjRenderVariants(){
     input.value=hbPjVariant.edits.has(item.row)?
       hbPjVariant.edits.get(item.row):item.name;
     input.dataset.row=String(item.row);
+    // Capture every keystroke: pressing Enter to create a shift may bypass
+    // a delayed blur/change event in the embedded Excel taskpane.
+    input.addEventListener("input",()=>{
+      if(input.value!==item.name)hbPjVariant.edits.set(item.row,input.value);
+      else hbPjVariant.edits.delete(item.row);
+    });
     input.addEventListener("change",()=>{
       try{
         const name=hbPjValidateVariant(input.value);
