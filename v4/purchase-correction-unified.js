@@ -185,7 +185,8 @@ function hbUcRender(){
       if(field==="qty")input.placeholder="Kosong jika tidak dibeli";
       input.addEventListener("input",()=>{
         onInput(input.value);
-        if(field==="qty"&&input.value.trim()===""&&item.oldQty>0){
+        if(field==="qty"&&
+           (input.value.trim()===""||Number(input.value)===0)&&item.oldQty>0){
           // Cancelling an incorrectly assigned purchase restores the
           // pre-purchase base cost, including when another product is selected.
           item.costText=String(item.previousCost);
