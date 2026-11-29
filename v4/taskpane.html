@@ -18,13 +18,14 @@
     <script src="./margin-colors.js?v=6.3.3" defer></script>
     <script src="./purchase-correction.js?v=6.3.13" defer></script>
     <script src="./purchase-entry-journal.js?v=6.3.13" defer></script>
+    <script src="./purchase-history-recovery.js?v=6.3.14" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.3.13</h1>
+          <h1>Hitungan Baru Aman V4 · 6.3.14</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -283,6 +284,28 @@
               Saya sudah memeriksa jumlah belanja yang benar. Koreksi dapat mengubah hitungan stok, modal, dan balance.
             </label>
             <button id="purchaseCorrectionApply" type="button">SIMPAN &amp; VERIFIKASI KOREKSI BELANJA</button>
+          </div>
+        </section>
+        <section id="legacyPurchaseSection" class="shopping-section" aria-label="Pemulihan Riwayat Belanja Lama">
+          <div class="shopping-heading">
+            <div>
+              <h2>Pulihkan Riwayat Belanja Lama</h2>
+              <p class="security-note">Untuk belanja sebelum jurnal V6.3.13, termasuk 28 November malam. Tidak mengubah stok.</p>
+            </div>
+            <button id="legacyPurchaseToggle" type="button" class="secondary-button">Pulihkan Riwayat Lama</button>
+          </div>
+          <div id="legacyPurchaseBody" hidden>
+            <p id="legacyPurchaseStatus" class="security-note" role="status" aria-live="polite">Belum diperiksa.</p>
+            <p class="security-note">Masukkan ulang jumlah yang benar-benar DIINPUT saat membuat sheet belanja lama berdasarkan nota/catatan Anda. Sistem memakai stok hanya untuk verifikasi, bukan untuk mengisi jumlah otomatis.</p>
+            <button id="legacyPurchaseReload" type="button" class="secondary-button">Cari Belanja Lama Terakhir</button>
+            <label for="legacyPurchaseSearch">Cari operator, varian Paket, atau Rokok</label>
+            <input id="legacyPurchaseSearch" type="search" placeholder="AXIS, SMARTFREN, SLAVA..." autocomplete="off" />
+            <div id="legacyPurchaseRows" class="purchase-correction-list" aria-live="polite"></div>
+            <label class="purchase-correction-check">
+              <input id="legacyPurchaseConfirm" type="checkbox" />
+              Saya mengisi jumlah dari catatan input belanja asli, BUKAN menebak dari selisih stok. Saya paham pemulihan ini hanya mencatat riwayat, bukan mengoreksi stok.
+            </label>
+            <button id="legacyPurchaseApply" type="button">VERIFIKASI &amp; SIMPAN RIWAYAT INPUT LAMA</button>
           </div>
         </section>
         <div id="status" class="status" role="status" aria-live="polite"></div>
