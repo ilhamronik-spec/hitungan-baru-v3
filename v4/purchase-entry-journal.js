@@ -116,3 +116,178 @@ async function hbPjLoadVariants(){
   hbPjStatus("Katalog paket sheet terbaru '"+result.name+
     "'. Nama operator tetap; subnama baru berlaku hanya di SHEET BARU saat paket dibeli.");
 }
+
+function hbPjRenderVariants(){
+  const list=hbPjEl("packageVariantRows");if(!list)return;
+  list.replaceChildren();
+  const q=hbPjVariant.filter.toLowerCase();
+  const rows=hbPjVariant.rows.filter(x=>(x.displayName||x.name).toLowerCase().includes(q));
+  for(const item of rows){
+    const card=document.createElement("div");card.className="purchase-correction-row";
+    const title=document.createElement("div");title.className="purchase-correction-title";
+    title.textContent=(item.operator?item.operator+" — ":"")+item.name;
+    const note=document.createElement("small");
+    note.textContent="Baris "+item.row+" • operator tidak berubah • hanya sheet berikutnya";
+    const label=document.createElement("label");label.textContent="Nama varian (GB/hari) baru";
+    const input=document.createElement("input");
+    input.type="text";input.maxLength=65;
+    input.value=hbPjVariant.edits.has(item.row)?
+      hbPjVariant.edits.get(item.row):item.name;
+    input.dataset.row=String(item.row);
+    input.addEventListener("change",()=>{
+      try{
+        const name=hbPjValidateVariant(input.value);
+        if(name===item.name)hbPjVariant.edits.delete(item.row);
+        else hbPjVariant.edits.set(item.row,name);
+        hbPjStatus("Perubahan varian disiapkan: "+hbPjVariant.edits.size+
+          " paket. Nama baru akan diterapkan saat paket dibeli pada sheet berikutnya.");
+      }catch(e){
+        hbPjStatus(e.message,true);
+        input.value=item.name;
+        hbPjVariant.edits.delete(item.row);
+      }
+    });
+    label.appendChild(input);card.append(title,note,label);list.appendChild(card);
+  }
+  if(!rows.length){
+    const p=document.createElement("p");p.className="security-note";
+    p.textContent="Paket tidak ditemukan.";list.appendChild(p);
+  }
+}
+function hbPjEditsForPurchase(sourceName,purchases){
+  if(!hbPjVariant.edits.size)return [];
+  if(hbPjVariant.sourceName!==sourceName)
+    throw new Error("Varian masih berasal dari sheet '"+hbPjVariant.sourceName+
+      "'. Muat ulang daftar nama sebelum membuat shift.");
+  const purchased=new Set(purchases.filter(x=>x.group==="paket"&&x.currentQty>0).map(x=>x.row));
+  const edits=[];
+  for(const [row,input] of hbPjVariant.edits){
+    const original=hbPjVariant.rows.find(x=>x.row===row);
+    if(!original)throw new Error("Baris varian "+row+" tidak ditemukan.");
+    const newName=hbPjValidateVariant(input);
+    if(!purchased.has(row))
+      throw new Error("Nama "+original.displayName+
+        " hanya boleh diganti bila jumlah BELANJA paket ini diisi.");
+    if(hbPjVariant.rows.some(x=>x.row!==row&&x.operator===original.operator&&
+      (hbPjVariant.edits.get(x.row)||x.name).toLowerCase()===newName.toLowerCase()))
+      throw new Error("Nama "+newName+" sudah dipakai paket lain dalam operator "+
+        original.operator+".");
+    edits.push({row,oldName:original.name,newName,operator:original.operator});
+  }
+  return edits;
+}
+async function hbPjRecordInput(targetName,purchaseData){
+  const rows=hbPjPurchases(purchaseData);
+  if(!rows.length&&hbPjVariant.edits.size)
+    throw new Error("Ubah nama varian memerlukan input belanja paket pada shift yang sama.");
+  if(!rows.length)return null;
+  const source=await Excel.run(async ctx=>{
+    const sh=ctx.workbook.worksheets.getActiveWorksheet();
+    sh.load("id,name");
+    const references=rows.map(x=>{
+      const cell=sh.getRange("A"+x.row);cell.load("values");
+      return {x,cell};
+    });
+    await ctx.sync();
+    return {id:sh.id,name:sh.name,rows:references.map(({x,cell})=>
+      ({...x,name:String(cell.values[0][0]??"").trim()}))};
+  });
+  if(source.rows.some(x=>!x.name))
+    throw new Error("Nama barang belanja tidak lengkap pada sheet sumber.");
+  const variants=hbPjEditsForPurchase(source.name,rows);
+  if(hbPjRead().some(x=>x.targetName===targetName&&x.status!=="cancelled"))
+    throw new Error("Catatan input belanja untuk '"+targetName+
+      "' sudah ada. Jangan buat sheet duplikat.");
+  const entry={targetName,sourceName:source.name,sourceId:source.id,
+    createdAt:Date.now(),status:"pending",rows:source.rows,variants};
+  await hbPjSave(entry);
+  return entry;
+}
+async function hbPjApplyVariantNames(entry){
+  if(!entry?.variants?.length)return;
+  const pw=requireSecret();
+  await Excel.run(async ctx=>{
+    const sh=ctx.workbook.worksheets.getItem(entry.targetName);
+    sh.load("id,name,protection/protected");
+    const a1=sh.getRange("A1");a1.format.protection.load("locked");
+    const cells=entry.variants.map(x=>{
+      const r=sh.getRange("A"+x.row);r.load("values");r.load("formulas");
+      return {...x,r};
+    });
+    await ctx.sync();
+    for(const x of cells){
+      const name=String(x.r.values[0][0]??"").trim();
+      if(name!==x.oldName&&name!==x.newName)
+        throw new Error("Nama pada sheet baru A"+x.row+
+          " berubah. Tidak boleh menimpa identitas paket.");
+      if(String(x.r.formulas[0][0]??"").startsWith("="))
+        throw new Error("A"+x.row+" merupakan rumus; tidak boleh diganti.");
+    }
+    const protectedBefore=Boolean(sh.protection.protected);
+    const wasFull=protectedBefore&&a1.format.protection.locked===true;
+    let unprotected=false;
+    try{
+      if(protectedBefore){
+        unprotected=true;sh.protection.unprotect(pw);await ctx.sync();
+      }
+      for(const x of cells){
+        if(String(x.r.values[0][0]??"").trim()!==x.newName)
+          x.r.values=[[x.newName]];
+      }
+      await ctx.sync();
+    }finally{
+      if(unprotected){
+        if(wasFull)fullLock(sh,pw);else workingLock(sh,pw);
+        await ctx.sync();
+      }
+    }
+  });
+}
+async function hbPjVerifyInput(entry){
+  return Excel.run(async ctx=>{
+    const current=ctx.workbook.worksheets.getItem(entry.targetName);
+    const previous=ctx.workbook.worksheets.getItem(entry.sourceName);
+    current.load("id,name");previous.load("id,name");
+    const inputs=entry.rows.map(x=>{
+      const r=current.getRange((x.group==="paket"?"D":"O")+x.row);
+      r.load("values");
+      const last=x.group==="paket"?previous.getRange("E"+x.row):null;
+      if(last)last.load("values");
+      return {x,r,last};
+    });
+    const names=entry.variants.map(x=>{
+      const r=current.getRange("A"+x.row);r.load("values");return {x,r};
+    });
+    await ctx.sync();
+    for(const {x,r,last} of inputs){
+      const v=r.values[0][0];
+      if(x.group==="rokok"){
+        if(Number(v)!==x.currentQty)
+          throw new Error("Pembelian Rokok O"+x.row+" tidak sesuai input "+
+            x.currentQty+" pcs.");
+      }else{
+        const preceding=last.values[0][0];
+        if(typeof preceding!=="number"||typeof v!=="number"||
+           !Number.isFinite(preceding)||v!==preceding+x.currentQty)
+          throw new Error("Paket D"+x.row+
+            " tidak sesuai jumlah INPUT "+x.currentQty+
+            " pcs dan stok sebelumnya. Status belanja tetap PENDING.");
+      }
+    }
+    for(const {x,r} of names){
+      if(String(r.values[0][0]??"").trim()!==x.newName)
+        throw new Error("Nama varian A"+x.row+" belum berhasil disimpan.");
+    }
+    return current.id;
+  });
+}
+async function hbPjFinalize(entry){
+  await hbPjApplyVariantNames(entry);
+  entry.targetId=await hbPjVerifyInput(entry);
+  entry.status="verified";entry.verifiedAt=Date.now();
+  await hbPjSave(entry);
+  hbPjVariant.edits.clear();
+  hbPjStatus("TERVERIFIKASI: "+entry.rows.length+
+    " jenis belanja asli tercatat untuk '"+entry.targetName+
+    "'; "+entry.variants.length+" nama varian baru diterapkan.");
+}
