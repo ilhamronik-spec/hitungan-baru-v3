@@ -11,7 +11,7 @@
  * source sheet. A damaged source sheet cannot silently rewrite the standard.
  */
 
-const HB_FORMULA_GUARD_BUILD="6.3.8";
+const HB_FORMULA_GUARD_BUILD="6.4.7";
 const HB_FORMULA_GUARD_JOURNAL_KEY="hitunganV4.formulaGuardColorJournalV1";
 const HB_CORRECTION_ACCESS_KEY="hitunganV4.anomalyCorrectionAccessV1";
 const HB_FORMULA_GUARD_BLACK="#000000";
@@ -406,9 +406,10 @@ function hbRenderFormulaAuditUnavailable(reason){
   if(!el)return;
   el.className="formula-audit-summary error";
   const copies=document.getElementById("formulaCorrectionCopies");
-  if(copies){copies.hidden=true;copies.replaceChildren();}
+  // A transient read error must not destroy the last verified formula list.
+  if(copies&&!copies.childElementCount)copies.hidden=true;
   el.textContent="PEMERIKSAAN RUMUS BELUM BERHASIL\n"+
-    "Belum ada hasil pemeriksaan yang dapat dipercaya.\n"+
+    "Pemeriksaan terbaru belum terverifikasi. Jika daftar rumus sebelumnya masih tampil, periksa kembali sebelum menempel.\n"+
     "Penyebab: "+(reason&&reason.message||String(reason))+
     "\nJangan membuat sheet baru sampai pemeriksaan berhasil.";
 }
@@ -722,10 +723,8 @@ async function hbSyncCorrectionOnlyAccess(result){
   if(typeof refreshShiftSettingsFromWorkbook==="function")
     await refreshShiftSettingsFromWorkbook();
   if(typeof isGlobalUnlockMode==="function"&&isGlobalUnlockMode())return;
-  // Explicit employee/admin close is FINAL: formula/margin corrections cannot
-  // silently turn a deliberately closed shift back into an editable sheet.
-  if(typeof hbIsExplicitlyClosedShift==="function"&&
-     hbIsExplicitlyClosedShift(result.sheetId))return;
+  // Explicit close still ends ordinary editing. The latest sheet alone may
+  // receive narrow, verified anomaly exceptions; historical sheets never do.
   const desired=hbCorrectionTargets(result.issues);
   const desiredSet=new Set(desired);
   const journal=hbCorrectionAccessJournal();
@@ -765,15 +764,17 @@ async function hbSyncCorrectionOnlyAccess(result){
     };
   });
   if(!before)return;
+  if(!before.protectedBefore)throw new Error("Sheet terbaru sedang tidak terproteksi. Kunci melalui Admin sebelum akses koreksi terbatas.");
   const read=new Map(before.cells.map(x=>[x.address,x]));
   const nextCells={};
   // On a first exception preserve the original protection. On later audits,
   // retain that original snapshot even if the cell is currently editable.
   for(const address of desired){
-    nextCells[address]=recorded[address]||{
-      locked:read.get(address).locked,
-      formulaHidden:read.get(address).formulaHidden
-    };
+    nextCells[address]=before.fullLock?{locked:true,formulaHidden:true}:
+      (recorded[address]||{
+        locked:read.get(address).locked,
+        formulaHidden:read.get(address).formulaHidden
+      });
   }
   const changes=[];
   for(const address of inspected){
@@ -781,25 +782,24 @@ async function hbSyncCorrectionOnlyAccess(result){
     if(desiredSet.has(address)){
       if(current.locked||current.formulaHidden)
         changes.push({address,locked:false,formulaHidden:false});
-    }else if(old &&
-             (current.locked!==Boolean(old.locked) ||
-              current.formulaHidden!==Boolean(old.formulaHidden))){
-      changes.push({address,locked:Boolean(old.locked),
-        formulaHidden:Boolean(old.formulaHidden)});
+    }else if(old){
+      const locked=before.fullLock||Boolean(old.locked);
+      const hidden=before.fullLock||Boolean(old.formulaHidden);
+      if(current.locked!==locked||current.formulaHidden!==hidden)
+        changes.push({address,locked,formulaHidden:hidden});
     }
   }
-  // Store the journal before any edit, allowing the original protected
-  // attributes to be recovered after an Excel save/reload interruption.
-  const oldSerialized=JSON.stringify(recorded);
-  const newSerialized=JSON.stringify(nextCells);
-  if(oldSerialized!==newSerialized){
-    if(Object.keys(nextCells).length)
-      journal[result.sheetId]={name:result.sheetName,cells:nextCells};
-    else delete journal[result.sheetId];
-    setSetting(HB_CORRECTION_ACCESS_KEY,journal);
-    await saveSettings();
+  // Keep the original journal until readback proves all repaired cells have
+  // been relocked. A failed protection call must not erase recovery metadata.
+  const interim={...recorded,...nextCells};
+  if(JSON.stringify(interim)!==JSON.stringify(recorded)){
+    journal[result.sheetId]={name:result.sheetName,cells:interim};
+    setSetting(HB_CORRECTION_ACCESS_KEY,journal);await saveSettings();
   }
-  if(!changes.length)return;
+  // Full Lock may have selectionMode=none even when a cell flag is unlocked.
+  // Reapply selection mode when any latest-sheet exception is active/closing.
+  const needsSelection=before.fullLock&&inspected.length>0;
+  if(changes.length||needsSelection){
   await Excel.run(async ctx=>{
     const sheets=ctx.workbook.worksheets;
     sheets.load("items/id,items/position");
@@ -815,7 +815,9 @@ async function hbSyncCorrectionOnlyAccess(result){
     await ctx.sync();
     const originallyProtected=Boolean(sh.protection.protected);
     const wasFull=marker.format.protection.locked===true;
-    const pw=originallyProtected?requireSecret():null;
+    if(!originallyProtected||wasFull!==before.fullLock)
+      throw new Error("Mode proteksi berubah; ulangi pemeriksaan.");
+    const pw=requireSecret();
     let startedUnprotect=false,failed=null;
     try{
       if(originallyProtected){
@@ -861,7 +863,30 @@ async function hbSyncCorrectionOnlyAccess(result){
       }
     }
     if(failed)throw failed;
+    sh.load("protection/protected");
+    const verify=inspected.map(address=>{
+      const r=sh.getRange(address);
+      r.format.protection.load("locked,formulaHidden");
+      return {address,r};
+    });
+    await ctx.sync();
+    if(!sh.protection.protected)throw new Error("Proteksi sheet belum terverifikasi.");
+    for(const {address,r} of verify){
+      const old=recorded[address];
+      const expected=desiredSet.has(address)?{locked:false,formulaHidden:false}:
+        {locked:wasFull||Boolean(old?.locked),formulaHidden:wasFull||Boolean(old?.formulaHidden)};
+      if(r.format.protection.locked!==expected.locked||
+         r.format.protection.formulaHidden!==expected.formulaHidden)
+        throw new Error("Akses koreksi belum terverifikasi pada "+address);
+    }
   });
+  }
+  if(JSON.stringify(interim)!==JSON.stringify(nextCells)){
+    if(Object.keys(nextCells).length)
+      journal[result.sheetId]={name:result.sheetName,cells:nextCells};
+    else delete journal[result.sheetId];
+    setSetting(HB_CORRECTION_ACCESS_KEY,journal);await saveSettings();
+  }
 }
 
 let hbFormulaRunning=null;
@@ -906,7 +931,7 @@ function hbClearStaleFormulaBlockMessage(){
     form.textContent="Anomali sudah diperbaiki; pemeriksaan rumus dan stok sekarang lolos.";
 }
 async function hbVerifySourceFormulas(blockCreation=false){
-  if(hbFormulaRunning){
+  while(hbFormulaRunning){
     try{await hbFormulaRunning;}catch(_){
       // A preceding blocked preflight does not prevent a fresh rescan
       // after the operator repairs an incorrect cell.
@@ -973,8 +998,7 @@ async function hbVerifySourceFormulas(blockCreation=false){
   })();
   hbFormulaRunning=run;
   try{return await run;}finally{
-    if(hbFormulaRunning===run)hbFormulaRunning=null;
-    hbFormulaAuditBusy=false;
+    if(hbFormulaRunning===run){hbFormulaRunning=null;hbFormulaAuditBusy=false;}
   }
 }
 
@@ -1145,7 +1169,10 @@ Office.onReady(info=>{
   if(info.host!==Office.HostType.Excel)return;
   const recheck=document.getElementById("formulaRecheckBtn");
   if(recheck)recheck.addEventListener("click",async()=>{
-    if(hbFormulaAuditBusy)return;
+    if(hbFormulaAuditBusy){
+      hbL79Notice("Pemeriksaan sebelumnya sedang berlangsung. Hasil akan muncul setelah selesai.");
+      return;
+    }
     recheck.disabled=true;
     try{
       const result=await hbVerifySourceFormulas(false);
@@ -1171,6 +1198,7 @@ Office.onReady(info=>{
       (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
       (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)||
       (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
+      (typeof hbPjCreateBusy!=="undefined"&&hbPjCreateBusy)||
       Boolean(hbFormulaRunning);
     if(busy){
       if(++attempts<=8)setTimeout(passiveAudit,10000);

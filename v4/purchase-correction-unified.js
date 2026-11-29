@@ -6,7 +6,7 @@
  * Validates entire stock chain and prices before transactional corrections.
  * Never edits formulas, sells, warehouses outside proven descendant chains.
  */
-const HB_UC_BUILD="6.4.2";
+const HB_UC_BUILD="6.4.7";
 const HB_UC_LOG="hitunganV4.unifiedPurchaseCorrectionV1";
 const HB_UC_MAX_SHEETS=180;
 const hbUcState={data:null,filter:"",busy:false};
@@ -330,6 +330,7 @@ async function hbUcLoad(){
 }
 function hbUcBusy(){
   return hbUcState.busy||
+    (typeof hbPjCreateBusy!=="undefined"&&hbPjCreateBusy)||
     (typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
     (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
     (typeof hbFormulaAuditBusy!=="undefined"&&hbFormulaAuditBusy)||

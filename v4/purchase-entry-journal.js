@@ -1,11 +1,11 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.4.5", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.4.7", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
-let hbPjWrapped=false,hbPjWrappingTimer=null;
+let hbPjWrapped=false,hbPjWrappingTimer=null,hbPjCreateBusy=false;
 const hbPjEl=id=>document.getElementById(id);
 function hbPjStatus(message,error=false){
   const node=hbPjEl("packageVariantStatus");
@@ -410,6 +410,28 @@ async function hbPjCheckPending(){
       "minta Admin meninjau sheet tersebut.");
   }
 }
+// Only a real purchase correction is a correction conflict. Background
+// audits get a bounded opportunity to complete before the strict preflight.
+async function hbPjWaitForWorkbook(){
+  for(let i=0;i<40;i++){
+    if(typeof hbUcState!=="undefined"&&hbUcState.busy)
+      throw new Error("Koreksi Belanja benar-benar sedang menyimpan. Tunggu sampai selesai.");
+    if((typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
+       (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress))
+      throw new Error("Proses pembuatan shift atau hitung ulang balance lain masih berlangsung.");
+    const busy=(typeof hbFormulaAuditBusy!=="undefined"&&hbFormulaAuditBusy)||
+      (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
+      (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)||
+      (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
+      (typeof adminGlobalUnmaskBusy!=="undefined"&&adminGlobalUnmaskBusy)||
+      (typeof shiftAutoLockBusy!=="undefined"&&shiftAutoLockBusy);
+    if(!busy)return;
+    if(i===0&&typeof setSecurityStatus==="function")
+      setSecurityStatus("Menunggu pemeriksaan atau proteksi workbook selesai sebelum validasi sheet baru...",false);
+    await new Promise(resolve=>setTimeout(resolve,500));
+  }
+  throw new Error("Pemeriksaan/proteksi workbook belum selesai. Tidak ada sheet baru dibuat. Coba lagi setelah pemeriksaan selesai.");
+}
 function hbPjInstallCreationWrapper(){
   if(hbPjWrappingTimer)clearInterval(hbPjWrappingTimer);
   hbPjWrappingTimer=setInterval(()=>{
@@ -421,11 +443,17 @@ function hbPjInstallCreationWrapper(){
     if(typeof displayTransferWrapped!=="undefined"&&!displayTransferWrapped)return;
     const original=createNewDaySheet;
     createNewDaySheet=async function(person,name,purchaseData){
-      if(typeof hbPcBusy==="function"&&hbPcBusy())
-        throw new Error("Koreksi Belanja sedang berlangsung. Tidak boleh membuat shift bersamaan.");
+      if(hbPjCreateBusy)throw new Error("Pembuatan shift lain sedang berlangsung.");
+      hbPjCreateBusy=true;
+      try{
+      await hbPjWaitForWorkbook();
       if(typeof refreshShiftSettingsFromWorkbook==="function")
         await refreshShiftSettingsFromWorkbook();
       await hbPjCheckPending();
+      if(typeof hbUcPending==="function"&&hbUcPending())
+        throw new Error("Ada koreksi belanja yang belum terverifikasi. Admin perlu memeriksa Koreksi Belanja sebelum shift baru.");
+      if(typeof hbUcAssertNoLegacyPending==="function")hbUcAssertNoLegacyPending();
+      await hbPjWaitForWorkbook();
       // Saving occurs BEFORE V2 creates/clones any worksheet.
       const entry=await hbPjRecordInput(name,purchaseData);
       let result;
@@ -447,6 +475,7 @@ function hbPjInstallCreationWrapper(){
         }
       }
       return result;
+      }finally{hbPjCreateBusy=false;}
     };
     hbPjWrapped=true;
     clearInterval(hbPjWrappingTimer);hbPjWrappingTimer=null;

@@ -3,7 +3,7 @@
 // V4 safety rules:
 // 1) Sheet baru berstatus sheet kerja maksimal 2,5 jam sejak selesai dibuat.
 // 2) Karyawan boleh menutup shift lebih cepat tanpa PIN; hasilnya full lock.
-// 3) Setelah full lock, hanya aksi Admin/PIN yang dapat menjadikannya sheet kerja lagi.
+// 3) Full lock tetap final untuk kerja biasa; hanya sel anomali terbaru dapat mendapat pengecualian koreksi.
 // 4) Admin -> Buka Sheet Aktif tetap punya safety-net 15 menit.
 
 const ADMIN_SHEET_AUTOLOCK_MS = 15 * 60 * 1000;
@@ -114,9 +114,11 @@ async function hbVerifyAndRepairHistoricalFullLocks(){
       if(!sheets.items.length)return [];
       const latest=sheets.items.reduce((a,b)=>
         Number(a.position)<Number(b.position)?a:b);
+      const corrections=typeof hbCorrectionAccessJournal==="function"?hbCorrectionAccessJournal():{};
+      const latestHasExceptions=Object.keys(corrections[latest.id]?.cells||{}).length>0;
       const probes=sheets.items.filter(sh=>
         String(sh.id)!==String(latest.id) ||
-        (typeof hbIsExplicitlyClosedShift==="function"&&hbIsExplicitlyClosedShift(sh.id))
+        (!latestHasExceptions&&typeof hbIsExplicitlyClosedShift==="function"&&hbIsExplicitlyClosedShift(sh.id))
       ).filter(sh=>String(sh.id)!==exclude).map(sh=>{
         const cells=FULL_LOCK_PROBES.map(address=>{
           const cell=sh.getRange(address);
