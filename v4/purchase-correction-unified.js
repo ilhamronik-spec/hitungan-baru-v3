@@ -259,6 +259,17 @@ function hbUcPreview(){
 function hbUcPending(){
   return hbUcSaved().find(x=>x.status==="pending")||null;
 }
+function hbUcLegacyPending(){
+  const old=typeof getSetting==="function"
+    ?getSetting("hitunganV4.purchaseCorrectionHistoryV1"):null;
+  return Array.isArray(old)?old.find(x=>x&&x.status==="pending"):null;
+}
+function hbUcAssertNoLegacyPending(){
+  const record=hbUcLegacyPending();
+  if(record)throw new Error("Ada koreksi belanja VERSI LAMA yang masih PENDING pada "+
+    (record.targetName||"sheet sebelumnya")+
+    ". Jangan lakukan koreksi baru sebelum Admin meninjau hasil lama.");
+}
 async function hbUcRecover(){
   const pending=hbUcPending();
   if(!pending)return null;
@@ -296,6 +307,7 @@ async function hbUcLoad(){
     if(typeof refreshShiftSettingsFromWorkbook==="function")
       await refreshShiftSettingsFromWorkbook();
     await hbUcRecover();
+    hbUcAssertNoLegacyPending();
     hbUcState.data=await hbUcInspect();
     if(!hbUcState.data){
       hbUcMessage("Belum terdeteksi sheet dengan pembelian Paket/Rokok. "+
@@ -638,6 +650,7 @@ async function hbUcSubmit(){
     if(typeof refreshShiftSettingsFromWorkbook==="function")
       await refreshShiftSettingsFromWorkbook();
     await hbUcRecover();
+    hbUcAssertNoLegacyPending();
     if(hbUcPending())throw new Error("Masih ada koreksi sebelumnya yang belum terverifikasi.");
     const plan=await hbUcPlan(changes,hbUcState.data.targetId);
     if(typeof hbShiftPipelineBusy!=="undefined"){
