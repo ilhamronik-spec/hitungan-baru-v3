@@ -1,7 +1,7 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.3.12", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.3.13", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
