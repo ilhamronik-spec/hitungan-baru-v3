@@ -1019,7 +1019,7 @@ function hbL79Compute(oldGrid,newGrid,catalog){
     raw+=amount;
     if(!Number.isFinite(raw)||Math.abs(raw)>Number.MAX_SAFE_INTEGER)
       throw new Error("Total selisih di luar batas angka aman.");
-    detail.push([row,a.name,b.name,a.operator,stock,oldCost,newCost,amount]);
+    detail.push([row,a.name,b.name,a.operator,stock,oldCost,newCost,amount,hbL79Num(newGrid[row-5][3],"Stok awal D"+row,true)]);
   }
   // Block a nonzero carry which is not recognized by either product catalog.
   for(let row=6;row<=75;row++){
@@ -1032,7 +1032,7 @@ function hbL79Compute(oldGrid,newGrid,catalog){
 }
 async function hbL79Check(){
   if(typeof adminSessionAuthenticated==="undefined"||!adminSessionAuthenticated){
-    hbL79Pending=null;hbL79Notice("");return;
+    hbL79Pending=null;hbL79Notice("Masuk Menu Admin untuk memeriksa selisih Paket L79.");return;
   }
   if(typeof buildSellingPriceCatalog!=="function")
     throw new Error("Katalog Paket belum siap. Buka ulang add-in.");
@@ -1072,7 +1072,7 @@ async function hbL79Check(){
       const bd=hbL79Num(d.values[0][0],"D276"),bg=hbL79Num(g.values[0][0],"G275");
       const calc=hbL79Compute(old.values,now.values,buildSellingPriceCatalog);
       const key=JSON.stringify([active.id,order[index+1].id,before,fd,fg,bd,bg,calc.detail]);
-      const info={name:active.name,previous:order[index+1].name,before,after:calc.total,changed:calc.changed};
+      const info={name:active.name,previous:order[index+1].name,before,after:calc.total,changed:calc.changed,detail:calc.detail};
       if(before===calc.total)return {...info,state:"same"};
       if(!hbL79Pending||hbL79Pending.key!==key||Date.now()-hbL79Pending.at>120000){
         hbL79Pending={key,at:Date.now()};
@@ -1117,14 +1117,25 @@ async function hbL79Check(){
     });
     const rp=n=>"Rp"+n.toLocaleString("id-ID");
     const prefix=result.name+" (stok akhir "+result.previous+") — L79 "+rp(result.before)+" → "+rp(result.after)+". ";
+    const rows=result.detail.filter(x=>x[5]!==x[6]);
+    const audit="\n\nRINCIAN PERHITUNGAN L79 (v6.4.4)\n"+
+      "Metode V4: E sebelumnya × (B sebelumnya − B aktif)."+
+      "\n"+(rows.length?rows.map(x=>
+        "Baris "+x[0]+" • "+x[3]+" "+x[2]+(x[1]!==x[2]?" (sebelumnya "+x[1]+")":"")+
+        "\nE sebelumnya: "+x[4]+" pcs | D aktif: "+x[8]+" pcs"+
+        "\nB: "+rp(x[5])+" → "+rp(x[6])+
+        "\nSelisih: "+x[4]+" × ("+rp(x[5])+" − "+rp(x[6])+") = "+rp(x[7])
+      ).join("\n\n"):"Tidak ada perubahan harga dasar pada varian terdeteksi.")+
+      "\n\nTOTAL: "+rp(result.after)+
+      "\nCatatan: D aktif bisa termasuk belanja; tidak otomatis disamakan dengan E sebelumnya. Perhitungan ini belum membuktikan kesesuaian dengan rumus V2 asli.";
     if(result.state==="preview"){
-      hbL79Notice(prefix+result.changed+" varian memengaruhi selisih. Pastikan stok sebelumnya sudah benar. Tekan tombol sekali lagi dalam 2 menit untuk menyimpan.",true);
+      hbL79Notice(prefix+result.changed+" varian memengaruhi selisih. Pastikan stok sebelumnya sudah benar. Tekan tombol sekali lagi dalam 2 menit untuk menyimpan."+audit,true);
     }else if(result.state==="locked"){
       hbL79Pending=null;
-      hbL79Notice(prefix+"Sheet masih terkunci. Gunakan Buka Sheet Aktif atau BUKA SEMUA SHEET dari Admin, lalu periksa ulang.",false);
+      hbL79Notice(prefix+"Sheet masih terkunci. Gunakan Buka Sheet Aktif atau BUKA SEMUA SHEET dari Admin, lalu periksa ulang."+audit,false);
     }else{
       hbL79Pending=null;
-      hbL79Notice(prefix+(result.state==="saved"?"Tersimpan dan balance terverifikasi. D276 "+rp(result.d)+"; G275 "+rp(result.g)+".":"Sudah sesuai; tidak ada data diubah."));
+      hbL79Notice(prefix+(result.state==="saved"?"Tersimpan dan balance terverifikasi. D276 "+rp(result.d)+"; G275 "+rp(result.g)+".":"Nilai sama menurut metode V4; tidak ada data diubah.")+audit);
     }
   }catch(e){hbL79Pending=null;throw e;}
   finally{hbShiftPipelineBusy=false;}
