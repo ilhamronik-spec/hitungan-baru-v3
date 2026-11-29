@@ -474,6 +474,9 @@ function hbPjInstallCreationWrapper(){
             ". JANGAN membuat sheet duplikat. Hubungi Admin.");
         }
       }
+      if(typeof hbDisplayFinalizeNewShift!=="function")
+        throw new Error("Sheet sudah dibuat, tetapi verifikasi transfer Display belum siap. Jangan buat sheet duplikat.");
+      await hbDisplayFinalizeNewShift(name);
       return result;
       }finally{hbPjCreateBusy=false;}
     };

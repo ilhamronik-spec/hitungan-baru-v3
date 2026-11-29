@@ -78,7 +78,11 @@ function installWrappers(){
     }
     const formulaAudit=await hbVerifySourceFormulas(true);
     const pw=requireSecret();
-    let sourceName="",sourceWasFull=false;
+    let sourceName="",sourceWasFull=false,displayPlan=null;
+    if(typeof hbDisplayPrepareNewShift!=="function"||typeof applyDisplayTransfersToNewSheet!=="function")
+      throw new Error("Mesin transfer Display Rokok belum siap. Muat ulang add-in.");
+    // Snapshot and journal the inputs before V2 clones or clears its form.
+    displayPlan=await hbDisplayPrepareNewShift(sheetName,formulaAudit.sheetName,purchaseData,formulaAudit.sheetId);
     try{
     await Excel.run(async c=>{
       const wb=c.workbook, src=wb.worksheets.getActiveWorksheet(),sheets=wb.worksheets;
@@ -118,6 +122,7 @@ function installWrappers(){
     }
     try{
       const result=await originalCreate(person,sheetName,purchaseData);
+      if(displayPlan)await applyDisplayTransfersToNewSheet(sheetName,displayPlan.rows,displayPlan.source,displayPlan);
       let pricingResult={applied:[],skipped:[],alerts:[]};
       await Excel.run(async c=>{
         const wb=c.workbook, sheets=wb.worksheets, newest=sheets.getActiveWorksheet(), old=sheets.getItem(sourceName);

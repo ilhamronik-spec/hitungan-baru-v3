@@ -14,6 +14,7 @@ const displayTransferState = {
 };
 
 let displayTransferWrapped = false;
+let hbDisplayRecoveryBusy=false;
 let displayTransferSubmitSnapshot=null;
 const ROKOK_DISPLAY_INTENT_KEY="hitunganV4.rokokDisplayIntentV1";
 let displayWrapTimer = null;
@@ -24,7 +25,8 @@ Office.onReady((info) => {
   if (info.host !== Office.HostType.Excel) return;
   bindDisplayTransferUi();
   renderRokokTransferAudit();
-  waitAndWrapCreateNewDay();
+  // V6.4.8: the main creation pipeline owns transfer application.
+  displayTransferWrapped=true;
   // Recover ONLY an already-journaled, unfinished transfer for the LATEST
   // worksheet. Never create a new sheet or guess quantities from stock.
   setTimeout(()=>resumePendingRokokDisplayTransfer().catch(e=>
@@ -61,7 +63,7 @@ function bindDisplayTransferUi() {
     }
   });
 
-  search.addEventListener("input", renderDisplayTransferItems);
+  search.addEventListener("input",()=>{captureDisplayTransferDraftFromDOM();renderDisplayTransferItems();});
   list.addEventListener("input", onDisplayTransferInput);
   list.addEventListener("change", onDisplayTransferInput);
   const form=document.getElementById("newDayForm");
@@ -70,6 +72,7 @@ function bindDisplayTransferUi() {
     // CAPTURE PHASE runs before V2's submit handler. V2 may clear/re-render
     // its form before it eventually invokes the async creation wrapper.
     displayTransferSubmitSnapshot={
+      targetName:String(document.getElementById("sheetName")?.value||"").trim(),
       sourceSheetName:displayTransferState.sourceSheetName,
       items:displayTransferState.items.map(x=>({...x}))
     };
@@ -223,29 +226,19 @@ function captureDisplayTransferDraftFromDOM(){
   }
 }
 
-function collectDisplayTransfers(sourceName, purchaseData) {
+function collectDisplayTransfers(sourceName, purchaseData, targetName) {
   // Use the immutable form-submission snapshot first. Without this, V2
   // can replace/clear inputs before the asynchronous create wrapper runs.
-  if(!displayTransferSubmitSnapshot)captureDisplayTransferDraftFromDOM();
-  const snapshot=displayTransferSubmitSnapshot || displayTransferState;
+  captureDisplayTransferDraftFromDOM();
+  const snapshot=(displayTransferSubmitSnapshot&&
+    (!displayTransferSubmitSnapshot.targetName||displayTransferSubmitSnapshot.targetName===String(targetName||"").trim()))
+    ?displayTransferSubmitSnapshot:displayTransferState;
   const items=snapshot.items||[];
   if (!items.some(item=>String(item.qtyText||"").trim()!=="")) return [];
   if (!snapshot.sourceSheetName)
     throw new Error("Sumber Tambah Display belum dimuat. Buka daftar rokok lalu ulangi.");
   if (snapshot.sourceSheetName !== sourceName) {
     throw new Error(`Daftar tambah display berasal dari "${snapshot.sourceSheetName}", tetapi sheet aktif sekarang "${sourceName}". Muat ulang daftar Tambah Display.`);
-  }
-
-  const purchaseByRow = new Map();
-  if (purchaseData && Array.isArray(purchaseData.cigarettes)) {
-    purchaseData.cigarettes.forEach((item) => {
-      // V2 can submit quantities as numeric input strings. Accept whole
-      // decimal digits, but never silently coerce invalid/free-form amounts.
-      const raw=String(item.qty??"").trim();
-      const qty=/^\d+$/.test(raw)?Number(raw):0;
-      if(Number.isSafeInteger(qty)&&qty>0)
-        purchaseByRow.set(Number(item.row),qty);
-    });
   }
 
   const transfers = [];
@@ -261,11 +254,8 @@ function collectDisplayTransfers(sourceName, purchaseData) {
       throw new Error('Jumlah Tambah Display "'+item.name+'" melebihi batas angka aman.');
     if (qty <= 0) continue;
 
-    const available = displayNumber(item.warehouseEnding) + displayNumber(purchaseByRow.get(item.row));
-    if (qty > available) {
-      throw new Error(`Stok gudang "${item.name}" tidak cukup. Tersedia ${formatDisplayNumber(available)}, diminta ${formatDisplayNumber(qty)}.`);
-    }
-
+    // Availability is checked against live source N and actual purchase inputs
+    // before cloning, never against the cached list shown in the UI.
     transfers.push({ row: item.row, name: item.name, qty });
   }
   return transfers;
@@ -275,121 +265,141 @@ function readRokokTransferIntent(){
   const raw=typeof getSetting==="function"?getSetting(ROKOK_DISPLAY_INTENT_KEY):null;
   return raw&&typeof raw==="object"&&!Array.isArray(raw)?raw:null;
 }
-async function saveRokokTransferIntent(target,source,rows){
-  if(!rows.length)return;
-  const previous=readRokokTransferIntent();
-  if(previous&&previous.target===target&&previous.source===source&&
-     JSON.stringify(previous.rows)===JSON.stringify(rows))return;
-  setSetting(ROKOK_DISPLAY_INTENT_KEY,{
-    target,source,rows:rows.map(r=>({row:r.row,name:r.name,qty:r.qty})),
-    status:"awaiting-sheet",createdAt:Date.now()
-  });
-  await saveSettings();
+function hbDisplayInt(value,label){
+  const n=value===""||value===null?0:value;
+  if(typeof n!=="number"||!Number.isSafeInteger(n)||n<0)
+    throw new Error(label+" bukan jumlah stok bulat nonnegatif.");
+  return n;
+}
+function hbDisplayPurchaseMap(data){
+  const map=new Map();
+  const rows=data?.cigarettes||data?.rokok||[];
+  if(!Array.isArray(rows))return map;
+  for(const x of rows){
+    const raw=String(x.qty??x.quantity??x.pcs??x.jumlah??"").trim();
+    if(!raw)continue;
+    const row=Number(x.row),qty=Number(raw);
+    if(!/^\d+$/.test(raw)||!Number.isSafeInteger(qty)||!Number.isInteger(row)||row<178||row>238)
+      throw new Error("Jumlah belanja Rokok tidak valid.");
+    if(map.has(row))throw new Error("Belanja Rokok baris "+row+" tercatat ganda.");
+    map.set(row,qty);
+  }
+  return map;
+}
+async function hbDisplaySaveIntent(intent){
+  setSetting(ROKOK_DISPLAY_INTENT_KEY,intent);await saveSettings();
+  renderRokokTransferAudit();
 }
 async function clearRokokTransferIntent(target){
   const previous=readRokokTransferIntent();
   if(previous&&previous.target===target){
-    // Do not persist an unverified transfer as a success. The independent
-    // audit already needs to be marked VERIFIED first.
     const audit=getRokokTransferAudit(target);
     if(!audit||audit.status!=="verified")return;
-    if(typeof Office!=="undefined"&&Office.context&&Office.context.document)
-      Office.context.document.settings.remove(ROKOK_DISPLAY_INTENT_KEY);
-    else setSetting(ROKOK_DISPLAY_INTENT_KEY,null);
-    await saveSettings();
+    setSetting(ROKOK_DISPLAY_INTENT_KEY,null);await saveSettings();
   }
 }
-function waitAndWrapCreateNewDay() {
-  if (displayWrapTimer) clearInterval(displayWrapTimer);
-
-  displayWrapTimer = setInterval(() => {
-    try {
-      if (displayTransferWrapped) {
-        clearInterval(displayWrapTimer);
-        displayWrapTimer = null;
-        return;
-      }
-
-      // V4 mengatur v2Loaded=true lalu memasang wrapper pengaman dalam callback
-      // yang sama. Timer ini baru berjalan setelah callback tersebut selesai.
-      if (typeof createNewDaySheet !== "function" || typeof requireSecret !== "function") return;
-      if (typeof v2Loaded !== "undefined" && !v2Loaded) return;
-
-      const securedCreateNewDay = createNewDaySheet;
-      createNewDaySheet = async function(person, sheetName, purchaseData) {
-        let sourceName = "";
-
-        await Excel.run(async (context) => {
-          const source = context.workbook.worksheets.getActiveWorksheet();
-          source.load("name");
-          await context.sync();
-          sourceName = source.name;
-        });
-
-        const transfers = collectDisplayTransfers(sourceName, purchaseData);
-        // Persist the exact intended quantities BEFORE V2 can create the
-        // worksheet. If Excel reloads, we retain proof of what was entered.
-        // An orphan intent is NOT applied automatically (could double-add).
-        if(transfers.length)await saveRokokTransferIntent(sheetName,sourceName,transfers);
-        const result = await securedCreateNewDay(person, sheetName, purchaseData);
-
-        if (transfers.length) {
-          try {
-            await applyDisplayTransfersToNewSheet(sheetName, transfers, sourceName);
-          } catch (e) {
-            showDisplayTransferMessage(displayErrorText(e),true);
-            throw new Error(`Sheet "${sheetName}" sudah dibuat tetapi pindah stok Rokok ke display belum terverifikasi: ${displayErrorText(e)}. JANGAN buat sheet lagi; periksa stok pada sheet yang sudah dibuat sebelum melanjutkan.`);
-          }
-        }
-
-        if(transfers.length){
-          await clearRokokTransferIntent(sheetName);
-          showDisplayTransferMessage(transfers.length+" jenis Rokok berhasil ditambah ke F sheet "+
-            sheetName+" dan dibaca ulang.",false);
-        }
-        resetDisplayTransferDrafts();
-        renderRokokTransferAudit();
-        return result;
-      };
-
-      displayTransferWrapped = true;
-      clearInterval(displayWrapTimer);
-      displayWrapTimer = null;
-    } catch (_) {
-      // Coba lagi pada tick berikutnya.
-    }
-  }, 250);
+async function hbDisplayPrepareNewShift(target,sourceName,purchaseData,expectedSourceId){
+  if(hbDisplayRecoveryBusy)throw new Error("Pemulihan transfer display sedang berlangsung.");
+  const prior=readRokokTransferIntent();
+  const transfers=collectDisplayTransfers(sourceName,purchaseData,target);
+  const purchase=hbDisplayPurchaseMap(purchaseData);
+  const prepared=await Excel.run(async ctx=>{
+    const ss=ctx.workbook.worksheets,src=ss.getActiveWorksheet();
+    ss.load("items/id,items/name,items/position");src.load("id,name");
+    const cells=transfers.map(x=>{
+      const r=src.getRange("A"+x.row+":N"+x.row);r.load("values");return {x,r};
+    });
+    await ctx.sync();
+    const order=[...ss.items].sort((a,b)=>a.position-b.position);
+    if(src.name!==sourceName||String(src.id)!==String(expectedSourceId)||String(order[0]?.id)!==String(src.id))
+      throw new Error("Sheet sumber transfer berubah; buka sheet terbaru.");
+    if(prior&&ss.items.some(s=>s.name===prior.target))
+      throw new Error("Transfer display '"+prior.target+"' belum selesai diverifikasi. Buka ulang add-in untuk pemulihan; jangan buat shift lain.");
+    if(readRokokTransferAudit().some(x=>x.status==="pending"&&ss.items.some(s=>s.name===x.target)))
+      throw new Error("Ada jurnal transfer display PENDING. Periksa/pulihkan sebelum membuat shift baru.");
+    if(prior&&!transfers.length)
+      throw new Error("Masih ada input display belum digunakan untuk '"+prior.target+"'. Isi kembali jumlahnya sebelum membuat sheet.");
+    if(prior&&prior.source!==sourceName)
+      throw new Error("Sumber input display tertunda berbeda; perlu pemeriksaan Admin.");
+    const rows=cells.map(({x,r})=>{
+      const v=r.values[0];
+      if(String(v[0]??"").trim()!==x.name)throw new Error("Nama Rokok berubah pada A"+x.row);
+      const before=hbDisplayInt(v[6],"G"+x.row+" sebelumnya");
+      const warehouse=hbDisplayInt(v[13],"N"+x.row+" sebelumnya");
+      const bought=purchase.get(x.row)||0;
+      if(!Number.isSafeInteger(before+x.qty)||!Number.isSafeInteger(warehouse+bought)||x.qty>warehouse+bought)
+        throw new Error("Stok gudang "+x.name+" tidak cukup/valid: tersedia "+(warehouse+bought)+", diminta "+x.qty);
+      return {...x,before,expected:before+x.qty,warehouse,bought};
+    });
+    return {target,source:sourceName,sourceId:String(src.id),rows,status:"awaiting-sheet",createdAt:Date.now(),build:648};
+  });
+  if(!prepared.rows.length)return null;
+  // Before V2 clones the source, persist the exact previous G/N and input.
+  // On retry after a failed clone (no target exists), new explicit input
+  // replaces the unused intent, never an existing worksheet's journal.
+  await hbDisplaySaveIntent(prepared);
+  return prepared;
 }
-
-
+async function hbDisplayAssertLatest(target,source,sourceId,targetId){
+  return Excel.run(async ctx=>{
+    const ss=ctx.workbook.worksheets;ss.load("items/id,items/name,items/position");
+    await ctx.sync();
+    const order=[...ss.items].sort((a,b)=>a.position-b.position);
+    if(order[0]?.name!==target||order[1]?.name!==source||
+       (sourceId&&String(order[1]?.id)!==String(sourceId))||
+       (targetId&&String(order[0]?.id)!==String(targetId)))
+      throw new Error("Target transfer bukan sheet terbaru dengan sumber yang tepat. Tidak aman mengubah stok.");
+    return String(order[0].id);
+  });
+}
+async function hbDisplayFinalizeNewShift(target){
+  const intent=readRokokTransferIntent();
+  if(intent&&intent.target===target){
+    const audit=getRokokTransferAudit(target);
+    if(!audit||audit.status!=="verified")throw new Error("Transfer display sheet baru belum terverifikasi.");
+    await hbDisplayVerifyRows(audit);
+    await clearRokokTransferIntent(target);
+    showDisplayTransferMessage(audit.rows.length+" jenis Rokok / "+audit.rows.reduce((s,x)=>s+x.qty,0)+" pcs berhasil masuk display; F, L, N terverifikasi.",false);
+  }
+  resetDisplayTransferDrafts();renderRokokTransferAudit();
+}
 async function resumePendingRokokDisplayTransfer(attempt=0){
   if(typeof getSetting!=="function"||getSetting("hitunganV4.enabled")!==true)return;
-  const journal=readRokokTransferAudit().filter(x=>x.status==="pending");
-  if(!journal.length)return;
+  if(hbDisplayRecoveryBusy)return;
   if((typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
      (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
+     (typeof hbPjCreateBusy!=="undefined"&&hbPjCreateBusy)||
+     (typeof hbFormulaAuditBusy!=="undefined"&&hbFormulaAuditBusy)||
+     (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
      (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
      (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)){
-    if(attempt<4)setTimeout(()=>
-      resumePendingRokokDisplayTransfer(attempt+1).catch(e=>
-        showDisplayTransferMessage("Pemulihan transfer tertunda: "+displayErrorText(e),true)),12000);
+    if(attempt<5)setTimeout(()=>resumePendingRokokDisplayTransfer(attempt+1).catch(e=>
+      showDisplayTransferMessage("Pemulihan transfer tertunda: "+displayErrorText(e),true)),8000);
     return;
   }
-  const latest=await Excel.run(async ctx=>{
-    const ws=ctx.workbook.worksheets;
-    ws.load("items/name,items/position");
-    await ctx.sync();
-    if(!ws.items.length)return null;
-    return ws.items.reduce((a,b)=>Number(a.position)<Number(b.position)?a:b).name;
-  });
-  const planned=journal.find(x=>x.target===latest);
-  if(!planned||!Array.isArray(planned.rows)||!planned.rows.length)return;
-  await applyDisplayTransfersToNewSheet(planned.target,
-    planned.rows.map(x=>({row:x.row,name:x.name,qty:x.qty})),planned.source);
-  if(typeof setSecurityStatus==="function"){
-    setSecurityStatus("TRANSFER ROKOK DIPULIHKAN pada sheet terbaru '"+latest+
-      "' dan F diverifikasi. Tidak ada penambahan ganda.",false);
-  }
+  hbDisplayRecoveryBusy=true;
+  let owns=false;
+  try{
+    if(typeof hbShiftPipelineBusy!=="undefined"){hbShiftPipelineBusy=true;owns=true;}
+    if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+    const latest=await Excel.run(async ctx=>{
+      const ws=ctx.workbook.worksheets;ws.load("items/name,items/position");await ctx.sync();
+      return [...ws.items].sort((a,b)=>a.position-b.position)[0]?.name;
+    });
+    const intent=readRokokTransferIntent();
+    const audit=getRokokTransferAudit(latest);
+    if(intent?.target===latest){
+      if(!audit&&intent.build!==648)
+        throw new Error("Input transfer versi lama ada, tetapi patokan stok sebelum transfer tidak tercatat. Admin harus memeriksa F sebelum menambah; jangan tambah dua kali.");
+      await applyDisplayTransfersToNewSheet(latest,intent.rows,intent.source,intent);
+      await hbDisplayFinalizeNewShift(latest);
+    }else if(audit?.status==="pending"){
+      await applyDisplayTransfersToNewSheet(latest,audit.rows,audit.source,null);
+    }else return;
+    if(typeof setSecurityStatus==="function")
+      setSecurityStatus("TRANSFER ROKOK pada '"+latest+"' terverifikasi. Tidak ada penambahan ganda.",false);
+    renderRokokTransferAudit();
+  }finally{if(owns)hbShiftPipelineBusy=false;hbDisplayRecoveryBusy=false;}
 }
 
 function readRokokTransferAudit(){
@@ -425,126 +435,90 @@ function renderRokokTransferAudit(){
 // A target-specific journal is written BEFORE any F-cell changes. If Excel
 // rejects a later operation, retry checks baseline vs expected to prevent
 // silently applying the same transfer twice.
-async function applyDisplayTransfersToNewSheet(sheetName,transfers,sourceName){
+function hbDisplayCheckRow(item,v,formulas,strict){
+  const row=item.row;
+  if(String(v[0]??"").trim()!==item.name)throw new Error("Nama Rokok A"+row+" berubah.");
+  const current=hbDisplayInt(v[5],"F"+row);
+  if(String(formulas[5]??"").startsWith("="))throw new Error("F"+row+" merupakan rumus, tidak boleh ditimpa.");
+  if(current!==item.before&&current!==item.expected)
+    throw new Error("F"+row+" terbaca "+current+", bukan "+item.before+" atau "+item.expected+". Jangan tambah dua kali.");
+  if(strict){
+    const k=hbDisplayInt(v[10],"K"+row),m=hbDisplayInt(v[12],"M"+row),o=hbDisplayInt(v[14],"O"+row);
+    if(k!==item.before||m!==item.warehouse||o!==item.bought)
+      throw new Error("Stok bawaan K/M atau belanja O"+row+" berbeda dari jurnal. Periksa sebelum mengubah F.");
+    const normalize=x=>String(x??"").toUpperCase().replace(/\$/g,"").replace(/\s/g,"");
+    if(normalize(formulas[11])!=="=F"+row+"-K"+row||
+       normalize(formulas[13])!=="=M"+row+"-L"+row+"+O"+row)
+      throw new Error("Rumus L/N"+row+" tidak sesuai acuan.");
+  }
+  return current;
+}
+async function hbDisplayVerifyRows(plan){
+  await hbDisplayAssertLatest(plan.target,plan.source,plan.sourceId,plan.targetId);
+  await Excel.run(async ctx=>{
+    const sheet=ctx.workbook.worksheets.getItem(plan.target);
+    const refs=plan.rows.map(item=>{
+      const r=sheet.getRange("A"+item.row+":O"+item.row);r.load("values,formulas");return {item,r};
+    });
+    sheet.calculate(true);await ctx.sync();
+    for(const {item,r} of refs){
+      const v=r.values[0];
+      const current=hbDisplayCheckRow(item,v,r.formulas[0],plan.build===648);
+      if(current!==item.expected)throw new Error("F"+item.row+" belum sesuai jurnal: "+current+" ≠ "+item.expected);
+      if(plan.build===648&&(v[11]!==item.qty||v[13]!==item.warehouse+item.bought-item.qty))
+        throw new Error("Perpindahan L/N"+item.row+" belum sesuai jumlah transfer.");
+    }
+  });
+}
+async function applyDisplayTransfersToNewSheet(sheetName,transfers,sourceName,intent=null){
   if(!Array.isArray(transfers)||!transfers.length)return;
   const pw=requireSecret();
-  const existing=getRokokTransferAudit(sheetName);
-  if(existing&&existing.status==="verified"&&
-     (existing.source!==sourceName ||
-      transfers.some(x=>!existing.rows.some(y=>y.row===x.row&&y.qty===x.qty))))
-    throw new Error("Transfer Rokok ke sheet ini sudah tercatat; jumlah berbeda. Hubungi admin.");
-  // Always read Excel again, even for a previously verified transfer.
-  // A cached verification must not hide a later workbook synchronization error.
-  let planned=existing;
+  let planned=getRokokTransferAudit(sheetName);
+  if(planned){
+    const signature=rows=>JSON.stringify(rows.map(x=>[x.row,x.name,x.qty]).sort((a,b)=>a[0]-b[0]));
+    if(planned.source!==sourceName||signature(planned.rows)!==signature(transfers))
+      throw new Error("Jurnal transfer sebelumnya berbeda. Jangan menambah dua kali.");
+  }
+  const targetId=await hbDisplayAssertLatest(sheetName,sourceName,intent?.sourceId||planned?.sourceId,planned?.targetId);
   if(!planned){
-    planned=await Excel.run(async ctx=>{
-      const sheet=ctx.workbook.worksheets.getActiveWorksheet();
-      sheet.load("id,name");
-      const values=transfers.map(item=>{
-        const cell=sheet.getRange("F"+item.row);
-        cell.load("values");
-        const name=sheet.getRange("A"+item.row);name.load("values");
-        return {item,cell,name};
-      });
-      await ctx.sync();
-      if(sheet.name!==sheetName)
-        throw new Error('Sheet tujuan berubah. Harus "'+sheetName+'", aktif "'+sheet.name+'".');
-      return {target:sheetName,source:sourceName,createdAt:Date.now(),status:"pending",
-        rows:values.map(({item,cell,name})=>{
-          const before=displayNumber(cell.values[0][0]);
-          if(String(name.values[0][0]||"").trim()!==String(item.name).trim())
-            throw new Error("Nama Rokok di sheet tujuan berbeda pada baris "+item.row+".");
-          return {row:item.row,name:item.name,qty:item.qty,before,expected:before+item.qty};
-        })};
-    });
+    if(intent?.build!==648)throw new Error("Tidak ada patokan stok transfer terverifikasi.");
+    planned={...intent,targetId,status:"pending"};
     await saveRokokTransferAudit(planned);
   }
-  if(planned.source!==sourceName)
-    throw new Error("Sumber transfer tidak sama dengan catatan sebelumnya.");
-  const finalRows=await Excel.run(async ctx=>{
-    const sheet=ctx.workbook.worksheets.getItem(planned.target);
-    sheet.load("id,name,protection/protected");
-    const workMarker=sheet.getRange("A1");
-    workMarker.format.protection.load("locked");
-    const targets=planned.rows.map(item=>{
-      const cell=sheet.getRange("F"+item.row);cell.load("values");
-      const name=sheet.getRange("A"+item.row);name.load("values");
-      return {item,cell,name};
-    });
-    await ctx.sync();
-    for(const {item,cell,name} of targets){
-      if(String(name.values[0][0]||"").trim()!==String(item.name).trim())
-        throw new Error("Nama Rokok berubah pada baris "+item.row+". Transfer dihentikan.");
-      const current=displayNumber(cell.values[0][0]);
-      if(current!==item.before && current!==item.expected)
-        throw new Error("F"+item.row+" berubah menjadi "+current+
-          "; diharapkan "+item.before+" atau "+item.expected+
-          ". Jangan tambah dua kali; periksa manual.");
-    }
-    const needsWrite=targets.filter(({item,cell})=>
-      displayNumber(cell.values[0][0])===item.before && item.expected!==item.before);
-    const originallyProtected=sheet.protection.protected;
-    const wasFullLock=originallyProtected && workMarker.format.protection.locked===true;
-    let failure=null;
-    try{
-      if(needsWrite.length){
-        if(originallyProtected){sheet.protection.unprotect(pw);await ctx.sync();}
-        for(const {item,cell} of needsWrite)cell.values=[[item.expected]];
-        await ctx.sync(); // Values must persist before recalculating formulas.
-      }
-      // Also recalculate when F is already correct but G was stale because
-      // Excel had not refreshed the sheet's dependent stock formulas.
-      sheet.calculate(true);
-      await ctx.sync();
-      for(const {cell} of targets)cell.load("values");
-      await ctx.sync();
-      for(const {item,cell} of targets){
-        if(displayNumber(cell.values[0][0])!==item.expected)
-          throw new Error("Stok display Rokok F"+item.row+" belum sesuai: diharapkan "+
-            item.expected+", terbaca "+cell.values[0][0]+".");
-        // Column G is the independently entered ENDING DISPLAY STOCK,
-        // not a calculated quantity that must rise with a warehouse transfer.
-        // H=F-G and L=F-K handle the downstream calculations in the workbook.
-        // Only F is the transferred quantity destination; never write G.
-      }
-    }catch(e){failure=e;}
-    finally{
-      if(needsWrite.length && originallyProtected && !isGlobalUnlockMode()){
-        // Restore the EXACT protection mode seen before this transfer.
-        // A temporarily unsynchronized 2.5-hour timer must never force the
-        // newest working sheet into Full Lock just for changing F.
-        if(wasFullLock)fullLock(sheet,pw);
-        else workingLock(sheet,pw);
-        await ctx.sync();
-      }
-    }
-    if(failure)throw failure;
-    return targets.map(({item})=>({row:item.row,qty:item.qty,expected:item.expected}));
-  });
-  // Independently read back F AFTER the write/recalculation/protection.
-  // A successful worksheet operation alone does not prove stock persisted.
-  const confirmed=await Excel.run(async ctx=>{
-    const sheet=ctx.workbook.worksheets.getItem(planned.target);
-    const cells=planned.rows.map(item=>{
-      const r=sheet.getRange("F"+item.row);r.load("values");
+  if(planned.status==="verified"){
+    await hbDisplayVerifyRows(planned);return;
+  }
+  await Excel.run(async ctx=>{
+    const sheet=ctx.workbook.worksheets.getItem(sheetName);
+    sheet.load("id,protection/protected");
+    const marker=sheet.getRange("A1");marker.format.protection.load("locked");
+    const refs=planned.rows.map(item=>{
+      const r=sheet.getRange("A"+item.row+":O"+item.row);r.load("values,formulas");
       return {item,r};
     });
     await ctx.sync();
-    return cells.map(({item,r})=>({
-      row:item.row,expected:item.expected,actual:displayNumber(r.values[0][0])
-    }));
+    if(String(sheet.id)!==targetId)throw new Error("Identitas sheet tujuan berubah.");
+    const writes=refs.filter(({item,r})=>
+      hbDisplayCheckRow(item,r.values[0],r.formulas[0],planned.build===648)===item.before&&item.expected!==item.before);
+    const protectedBefore=sheet.protection.protected,wasFull=marker.format.protection.locked===true;
+    let unlocked=false;
+    try{
+      if(writes.length&&protectedBefore){unlocked=true;sheet.protection.unprotect(pw);await ctx.sync();}
+      for(const {item} of writes)sheet.getRange("F"+item.row).values=[[item.expected]];
+      sheet.calculate(true);await ctx.sync();
+    }finally{
+      if(unlocked){
+        // Restore existing protection mode even when the global setting changes.
+        if(wasFull)fullLock(sheet,pw);else workingLock(sheet,pw);
+        await ctx.sync();
+      }
+    }
   });
-  const missing=confirmed.filter(item=>item.actual!==item.expected);
-  if(missing.length)throw new Error("Transfer Rokok belum tersimpan di sheet baru: "+
-    missing.map(x=>"F"+x.row+" diharapkan "+x.expected+", terbaca "+x.actual).join("; ")+
-    ". JANGAN buat sheet kedua untuk shift yang sama.");
-  planned.status="verified";
-  planned.verifiedAt=Date.now();
+  await hbDisplayVerifyRows(planned);
+  planned.status="verified";planned.verifiedAt=Date.now();
   await saveRokokTransferAudit(planned);
   renderRokokTransferAudit();
-  showDisplayTransferMessage(finalRows.length+" jenis Rokok masuk display dan stok F sudah diverifikasi.",false);
 }
-
 function resetDisplayTransferDrafts() {
   displayTransferSubmitSnapshot=null;
   displayTransferState.open = false;
@@ -569,9 +543,11 @@ function resetDisplayTransferDrafts() {
 
 function showDisplayTransferMessage(text, isError) {
   const el = document.getElementById("displayTransferMessage");
-  if (!el) return;
-  el.textContent = text || "";
-  el.style.color = isError ? "#b42318" : "#5b6472";
+  if (el){el.textContent = text || "";el.style.color = isError ? "#b42318" : "#5b6472";}
+  if(isError){
+    const audit=document.getElementById("rokokTransferAuditStatus");
+    if(audit){audit.textContent="TRANSFER DISPLAY: "+text;audit.style.color="#b42318";}
+  }
 }
 
 function displayNumber(value) {
