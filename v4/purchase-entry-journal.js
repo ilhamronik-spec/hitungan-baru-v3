@@ -268,7 +268,8 @@ async function hbPjVerifyInput(entry){
           throw new Error("Pembelian Rokok O"+x.row+" tidak sesuai input "+
             x.currentQty+" pcs.");
       }else{
-        const preceding=last.values[0][0];
+        const rawPrior=last.values[0][0];
+        const preceding=rawPrior===""||rawPrior===null?0:rawPrior;
         if(typeof preceding!=="number"||typeof v!=="number"||
            !Number.isFinite(preceding)||v!==preceding+x.currentQty)
           throw new Error("Paket D"+x.row+
