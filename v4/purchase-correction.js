@@ -12,7 +12,7 @@
  * if the existing warehouse carry-forward chain is EXACT, may be written.
  * All workbook balance formulas stay intact and recalculate themselves.
  */
-const HB_PC_BUILD="6.3.15";
+const HB_PC_BUILD="6.3.16";
 const HB_PC_JOURNAL_KEY="hitunganV4.purchaseCorrectionHistoryV1";
 const HB_PC_MAX_SHEETS=180;
 const hbPcState={loaded:null,working:false,showAll:true,filter:""};
@@ -501,6 +501,8 @@ async function hbPcRecoverPending(){
 async function hbPcLoad(){
   if(hbPcState.working)return;
   hbPcStatus("Memeriksa riwayat belanja terakhir...",false);
+  const shortcut=hbPcDom("purchaseCorrectionRecoverLegacy");
+  if(shortcut)shortcut.hidden=true;
   try{
     if(typeof getSetting!=="function"||getSetting("hitunganV4.enabled")!==true)
       throw new Error("Pengaman workbook belum aktif.");
@@ -513,13 +515,17 @@ async function hbPcLoad(){
     hbPcState.loaded=await hbPcInspectLastPurchased();
     const data=hbPcState.loaded;
     if(!data){
-      hbPcStatus("RIWAYAT INPUT ASLI belum tersedia untuk sheet belanja lama. "+
-        "Transaksi yang diinput sebelum versi 6.3.13 tidak otomatis punya jurnal. "+
-        "Buka menu PULIHKAN RIWAYAT BELANJA LAMA, masukkan jumlah yang "+
-        "benar-benar diketik pada transaksi itu, lalu verifikasi. "+
-        "Angka tidak akan ditebak dari selisih stok.",true);
+      const recover=hbPcDom("purchaseCorrectionRecoverLegacy");
+      if(recover)recover.hidden=false;
+      hbPcStatus("BELANJA LAMA BELUM TERCATAT DALAM JURNAL ADD-IN. "+
+        "Jumlah yang sudah masuk Excel tidak sama dengan riwayat input asli. "+
+        "Klik tombol PULIHKAN RIWAYAT BELANJA LAMA DI BAWAH INI, "+
+        "isi ulang jumlah transaksi berdasarkan nota/catatan, lalu simpan. "+
+        "Tidak ada stok yang diubah dalam proses pemulihan.",true);
       hbPcRender();return;
     }
+    const recover=hbPcDom("purchaseCorrectionRecoverLegacy");
+    if(recover)recover.hidden=true;
     hbPcStatus("SHEET TERAKHIR DENGAN RIWAYAT BELANJA: "+data.targetName+
       (data.inputJournal?.origin==="manual_verified_reconstruction"
         ?" (REKONSTRUKSI MANUAL TERVERIFIKASI)":" (JURNAL INPUT LANGSUNG)")+
@@ -590,6 +596,24 @@ Office.onReady(info=>{
     body.hidden=!body.hidden;
     toggle.textContent=body.hidden?"Buka Koreksi":"Tutup Koreksi";
     if(!body.hidden)await hbPcLoad();
+  });
+  hbPcDom("purchaseCorrectionRecoverLegacy")?.addEventListener("click",async()=>{
+    const legacyBody=hbPcDom("legacyPurchaseBody"),
+      legacyToggle=hbPcDom("legacyPurchaseToggle");
+    if(!legacyBody||typeof hbLegacyLoad!=="function"){
+      return hbPcStatus("Fitur pemulihan riwayat lama belum termuat. "+
+        "Muat ulang halaman Excel dengan Ctrl+Shift+R dan periksa versi 6.3.16.",true);
+    }
+    legacyBody.hidden=false;
+    if(legacyToggle)legacyToggle.textContent="Tutup Pemulihan";
+    try{
+      await hbLegacyLoad();
+      const section=hbPcDom("legacyPurchaseSection");
+      if(section&&typeof section.scrollIntoView==="function")
+        section.scrollIntoView({behavior:"smooth",block:"start"});
+    }catch(e){
+      hbPcStatus("Gagal membuka pemulihan: "+(e.message||String(e)),true);
+    }
   });
   hbPcDom("purchaseCorrectionReload")?.addEventListener("click",hbPcLoad);
   hbPcDom("purchaseCorrectionApply")?.addEventListener("click",hbPcSubmit);
