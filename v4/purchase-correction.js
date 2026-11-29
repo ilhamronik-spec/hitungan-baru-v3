@@ -98,7 +98,7 @@ function hbPcItemsFromRanges(targetId,targetName,previousId,previousName,packet,
   }
   for(let i=0;i<61;i++){
     const row=178+i,a=cigarette[i],name=String(a[0]??"").trim();
-    if(!name||!(Number(a[2])>0))continue;
+    if(!name)continue; // Include even unpurchased/zero-cost cigarette variants.
     const input=original.get("rokok:"+row);
     const qty=input?hbPcNum(input.currentQty):0;
     if(!Number.isSafeInteger(qty)||qty<0)
