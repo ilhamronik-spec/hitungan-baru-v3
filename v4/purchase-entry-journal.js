@@ -2,7 +2,8 @@
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
 const HB_PJ_BUILD="6.3.12", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
-const HB_PJ_MAX_ENTRIES=10;
+const HB_PJ_MAX_ENTRIES=4;
+const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
 let hbPjWrapped=false,hbPjWrappingTimer=null;
 const hbPjEl=id=>document.getElementById(id);
@@ -17,7 +18,13 @@ function hbPjRead(){
 async function hbPjSave(entry){
   const all=hbPjRead().filter(x=>x.targetName!==entry.targetName);
   all.push(entry);
-  setSetting(HB_PJ_KEY,all.slice(-HB_PJ_MAX_ENTRIES));
+  while(all.length>HB_PJ_MAX_ENTRIES ||
+        (all.length>1&&JSON.stringify(all).length>HB_PJ_MAX_SETTING_CHARS))
+    all.shift();
+  if(JSON.stringify(all).length>HB_PJ_MAX_SETTING_CHARS)
+    throw new Error("Catatan belanja terlalu besar untuk disimpan aman di pengaturan workbook. "+
+      "Tidak ada sheet yang dibuat; hubungi Admin.");
+  setSetting(HB_PJ_KEY,all);
   await saveSettings();
 }
 function hbPjQty(value){
