@@ -290,13 +290,31 @@ async function hbDisplaySaveIntent(intent){
   setSetting(ROKOK_DISPLAY_INTENT_KEY,intent);await saveSettings();
   renderRokokTransferAudit();
 }
+function hbDisplaySameIntent(a,b){
+  if(!a||!b||a.target!==b.target||a.source!==b.source||
+     !Array.isArray(a.rows)||!Array.isArray(b.rows))return false;
+  const signature=rows=>JSON.stringify(rows.map(x=>[x.row,x.name,x.qty]).sort((x,y)=>x[0]-y[0]));
+  return signature(a.rows)===signature(b.rows)&&
+    (!a.sourceId||!b.sourceId||String(a.sourceId)===String(b.sourceId))&&
+    (!a.targetId||!b.targetId||String(a.targetId)===String(b.targetId));
+}
 async function clearRokokTransferIntent(target){
   const previous=readRokokTransferIntent();
-  if(previous&&previous.target===target){
-    const audit=getRokokTransferAudit(target);
-    if(!audit||audit.status!=="verified")return;
-    setSetting(ROKOK_DISPLAY_INTENT_KEY,null);await saveSettings();
-  }
+  if(!previous||previous.target!==target)return;
+  const audit=getRokokTransferAudit(target);
+  if(!audit||audit.status!=="verified"||!hbDisplaySameIntent(previous,audit))
+    throw new Error("Jurnal transfer "+target+" belum memiliki bukti verifikasi yang cocok.");
+  // Office settings.remove is the supported deletion operation. Saving a
+  // null value is not the same as removing a workbook setting.
+  const settings=Office.context.document.settings;
+  settings.remove(ROKOK_DISPLAY_INTENT_KEY);
+  await saveSettings();
+  if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+  const remaining=readRokokTransferIntent();
+  if(remaining&&hbDisplaySameIntent(previous,remaining))
+    throw new Error("Transfer "+target+" sudah cocok dengan stok, tetapi penghapusan status tertunda belum tersimpan di workbook. Tutup add-in pada perangkat lain lalu ulangi.");
+  if(remaining)
+    throw new Error("Jurnal transfer berubah dari perangkat lain saat diverifikasi. Tidak ada stok baru yang ditambahkan.");
 }
 async function hbDisplayPrepareNewShift(target,sourceName,purchaseData,expectedSourceId){
   if(hbDisplayRecoveryBusy)throw new Error("Pemulihan transfer display sedang berlangsung.");
@@ -314,7 +332,7 @@ async function hbDisplayPrepareNewShift(target,sourceName,purchaseData,expectedS
     if(src.name!==sourceName||String(src.id)!==String(expectedSourceId)||String(order[0]?.id)!==String(src.id))
       throw new Error("Sheet sumber transfer berubah; buka sheet terbaru.");
     if(prior&&ss.items.some(s=>s.name===prior.target))
-      throw new Error("Transfer display '"+prior.target+"' belum selesai diverifikasi. Buka ulang add-in untuk pemulihan; jangan buat shift lain.");
+      throw new Error("V6.4.12: status transfer '"+prior.target+"' masih tertunda setelah pemeriksaan alur utama. Catatan tidak dihapus paksa. Periksa pesan rincian transfer di atas.");
     if(readRokokTransferAudit().some(x=>x.status==="pending"&&ss.items.some(s=>s.name===x.target)))
       throw new Error("Ada jurnal transfer display PENDING. Periksa/pulihkan sebelum membuat shift baru.");
     if(prior&&!transfers.length)
@@ -434,6 +452,38 @@ async function hbDisplayResolveExistingLatest(){
   renderRokokTransferAudit();
   return true;
 }
+// Run in the primary creation pipeline, even if an outer wrapper is
+// missing, installed late, or Office refreshed settings after its check.
+async function hbDisplayReconcileInMainPipeline(){
+  if(hbDisplayRecoveryBusy)throw new Error("Pemulihan display lain sedang berlangsung; input baru tidak diterapkan.");
+  hbDisplayRecoveryBusy=true;
+  try{
+    if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+    const before=readRokokTransferIntent();
+    const state=await Excel.run(async ctx=>{
+      const ss=ctx.workbook.worksheets,active=ss.getActiveWorksheet();
+      ss.load("items/id,items/name,items/position");active.load("id,name");
+      await ctx.sync();
+      const sorted=[...ss.items].sort((a,b)=>a.position-b.position);
+      return {activeId:String(active.id),latestId:String(sorted[0]?.id),latest:sorted[0]?.name,
+        names:sorted.map(s=>s.name)};
+    });
+    if(state.activeId!==state.latestId)
+      throw new Error("Buka sheet terbaru '"+state.latest+"' sebelum membuat shift baru.");
+    if(before&&state.names.includes(before.target)&&before.target!==state.latest)
+      throw new Error("Transfer tertunda ada di sheet historis '"+before.target+"', bukan sheet terbaru. Perlu rekonsiliasi Admin; stok historis tidak diubah otomatis.");
+    const resolved=await hbDisplayResolveExistingLatest();
+    const remaining=readRokokTransferIntent();
+    if(remaining&&state.names.includes(remaining.target))
+      throw new Error("Status transfer "+remaining.target+" masih tertunda setelah pemulihan.");
+    if(resolved)showDisplayTransferMessage("Transfer lama terverifikasi. Input shift berikutnya tetap dipertahankan.",false);
+    return resolved;
+  }catch(e){
+    showDisplayTransferMessage("V6.4.12 — "+displayErrorText(e),true);
+    throw new Error("Pemulihan transfer sebelum sheet baru: "+displayErrorText(e));
+  }finally{hbDisplayRecoveryBusy=false;}
+}
+
 async function hbDisplayRecoverBeforeCreate(){
   if(hbDisplayRecoveryBusy)throw new Error("Pemulihan transfer display masih berlangsung.");
   hbDisplayRecoveryBusy=true;

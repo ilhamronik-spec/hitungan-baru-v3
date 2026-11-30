@@ -70,6 +70,11 @@ function installWrappers(){
       }
       await new Promise(resolve=>setTimeout(resolve,600));
     }
+    // Reconcile a stale display journal at the authoritative entry point,
+    // under the existing creation lock, before checking source formulas.
+    if(typeof hbDisplayReconcileInMainPipeline!=="function")
+      throw new Error("V6.4.12: modul pemulihan display belum termuat.");
+    await hbDisplayReconcileInMainPipeline();
     // Validate the SOURCE sheet while it is still locked, before opening
     // workbook structure or letting V2 clone/calculate another shift.
     if(typeof hbVerifySourceFormulas!=="function" ||
