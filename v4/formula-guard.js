@@ -1178,6 +1178,11 @@ Office.onReady(info=>{
       const result=await hbVerifySourceFormulas(false);
       if(typeof setSecurityStatus==="function"&&!result.issues.length)
         setSecurityStatus("PEMERIKSAAN ULANG LOLOS — semua penanda hitam-merah lama yang ditemukan telah dipulihkan.",false);
+      if(typeof hbPjRecheckPendingFromUi==="function"){
+        try{await hbPjRecheckPendingFromUi();}catch(e){
+          if(typeof hbPjRecoveryStatus==="function")hbPjRecoveryStatus(e.message||String(e),true);
+        }
+      }
       try{await hbL79Check();}catch(e){hbL79Notice("L79 tidak diperbarui: "+(e.message||String(e)));}
     }catch(e){
       hbRenderFormulaAuditUnavailable(e);

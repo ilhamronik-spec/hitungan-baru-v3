@@ -1,7 +1,7 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.4.7", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.4.9", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
@@ -343,44 +343,85 @@ async function hbPjApplyVariantNames(entry){
     }
   });
 }
-async function hbPjVerifyInput(entry){
+// Read-only verification of the saved purchase intent. Never add stock,
+// overwrite prices, or use inferred quantities to mark an intent verified.
+function hbPjReadStock(raw){
+  if(raw===""||raw===null)return 0;
+  return typeof raw==="number"&&Number.isSafeInteger(raw)&&raw>=0?raw:NaN;
+}
+function hbPjCompareSavedRows(rows){
+  const errors=[];
+  for(const {item:x,currentName,previousName,actual,previous,expectedName} of rows){
+    const cell=(x.group==="paket"?"D":"O")+x.row;
+    if(previousName!==x.name||currentName!==expectedName)
+      errors.push("A"+x.row+" "+x.name+": nama sumber/tujuan berbeda; seharusnya '"+x.name+"' → '"+expectedName+"', terbaca '"+previousName+"' → '"+currentName+"'.");
+    const opening=x.group==="paket"?hbPjReadStock(previous):0;
+    const quantity=hbPjReadStock(x.currentQty);
+    const value=hbPjReadStock(actual);
+    const expected=opening+quantity;
+    if(!Number.isSafeInteger(expected)||!Number.isSafeInteger(value)||value!==expected)
+      errors.push(cell+" "+expectedName+": jurnal "+String(x.currentQty)+" pcs"+
+        (x.group==="paket"?", stok akhir sebelumnya "+String(previous===null||previous===""?0:previous)+" pcs":"")+
+        ", seharusnya "+(Number.isFinite(expected)?expected:"tidak valid")+
+        ", terbaca "+String(actual===null||actual===""?0:actual)+
+        (Number.isFinite(expected)&&Number.isFinite(value)?" (beda "+(value-expected)+" pcs)":"")+".");
+  }
+  return errors;
+}
+async function hbPjInspectInput(entry){
+  if(!Array.isArray(entry.rows)||!entry.rows.length)throw new Error("Jurnal belanja kosong/rusak; perlu pemeriksaan Admin.");
+  const variants=Array.isArray(entry.variants)?entry.variants:[];
+  const seen=new Set();
+  for(const x of entry.rows){
+    const validGroup=x.group==="paket"||x.group==="rokok";
+    const key=x.group+":"+x.row;
+    if(!validGroup||!Number.isInteger(x.row)||(x.group==="paket"?(x.row<6||x.row>75):(x.row<178||x.row>238))||
+      seen.has(key)||typeof x.name!=="string"||!x.name.trim()||
+      typeof x.currentQty!=="number"||!Number.isSafeInteger(x.currentQty)||x.currentQty<0)
+      throw new Error("Baris jurnal belanja tidak valid; perlu pemeriksaan Admin.");
+    seen.add(key);
+  }
+  const byRow=new Map();
+  for(const x of variants){
+    if(!seen.has("paket:"+x.row)||byRow.has(x.row)||
+      !entry.rows.some(r=>r.group==="paket"&&r.row===x.row&&r.name===x.oldName))
+      throw new Error("Identitas perubahan nama dalam jurnal tidak cocok.");
+    byRow.set(x.row,hbPjValidateVariant(x.newName));
+  }
   return Excel.run(async ctx=>{
-    const current=ctx.workbook.worksheets.getItem(entry.targetName);
-    const previous=ctx.workbook.worksheets.getItem(entry.sourceName);
-    current.load("id,name");previous.load("id,name");
+    const ss=ctx.workbook.worksheets;
+    ss.load("items/id,items/name,items/position");await ctx.sync();
+    const order=[...ss.items].sort((a,b)=>a.position-b.position);
+    const index=order.findIndex(x=>x.name===entry.targetName);
+    if(index<0)return {exists:false};
+    const target=order[index],source=order[index+1];
+    if(!source||source.name!==entry.sourceName||
+       (entry.sourceId&&String(source.id)!==String(entry.sourceId))||
+       (entry.targetId&&String(target.id)!==String(entry.targetId)))
+      throw new Error("Identitas/urutan sheet "+entry.targetName+" dan "+entry.sourceName+" berubah; perlu pemeriksaan Admin.");
+    const current=ss.getItem(target.id),previous=ss.getItem(source.id);
     const inputs=entry.rows.map(x=>{
       const r=current.getRange((x.group==="paket"?"D":"O")+x.row);
-      r.load("values");
       const last=x.group==="paket"?previous.getRange("E"+x.row):null;
-      if(last)last.load("values");
-      return {x,r,last};
-    });
-    const names=entry.variants.map(x=>{
-      const r=current.getRange("A"+x.row);r.load("values");return {x,r};
+      const currName=current.getRange("A"+x.row),prevName=previous.getRange("A"+x.row);
+      for(const cell of [r,last,currName,prevName])if(cell)cell.load("values");
+      return {x,r,last,currName,prevName};
     });
     await ctx.sync();
-    for(const {x,r,last} of inputs){
-      const v=r.values[0][0];
-      if(x.group==="rokok"){
-        if(Number(v)!==x.currentQty)
-          throw new Error("Pembelian Rokok O"+x.row+" tidak sesuai input "+
-            x.currentQty+" pcs.");
-      }else{
-        const rawPrior=last.values[0][0];
-        const preceding=rawPrior===""||rawPrior===null?0:rawPrior;
-        if(typeof preceding!=="number"||typeof v!=="number"||
-           !Number.isFinite(preceding)||v!==preceding+x.currentQty)
-          throw new Error("Paket D"+x.row+
-            " tidak sesuai jumlah INPUT "+x.currentQty+
-            " pcs dan stok sebelumnya. Status belanja tetap PENDING.");
-      }
-    }
-    for(const {x,r} of names){
-      if(String(r.values[0][0]??"").trim()!==x.newName)
-        throw new Error("Nama varian A"+x.row+" belum berhasil disimpan.");
-    }
-    return current.id;
+    const rows=inputs.map(({x,r,last,currName,prevName})=>({
+      item:x,actual:r.values[0][0],previous:last?last.values[0][0]:0,
+      currentName:String(currName.values[0][0]??"").trim(),
+      previousName:String(prevName.values[0][0]??"").trim(),
+      expectedName:x.group==="paket"?(byRow.get(x.row)??x.name):x.name
+    }));
+    return {exists:true,targetId:String(target.id),errors:hbPjCompareSavedRows(rows)};
   });
+}
+async function hbPjVerifyInput(entry){
+  const check=await hbPjInspectInput(entry);
+  if(!check.exists)throw new Error("Sheet "+entry.targetName+" tidak ditemukan.");
+  if(check.errors.length)throw new Error(check.errors.join("\n"));
+  return check.targetId;
 }
 async function hbPjFinalize(entry){
   await hbPjApplyVariantNames(entry);
@@ -395,20 +436,57 @@ async function hbPjFinalize(entry){
     "'; "+entry.variants.length+" nama varian baru diterapkan.");
 }
 
+function hbPjRecoveryStatus(message,error=false){
+  const node=hbPjEl("purchaseJournalRecoveryStatus");
+  if(node){node.hidden=!message;node.textContent=message;node.style.color=error?"#b42318":"#166534";}
+}
+let hbPjRecoveryBusy=false;
 async function hbPjCheckPending(){
-  const pending=hbPjRead().filter(x=>x.status==="pending");
-  for(const entry of pending){
-    const exists=await Excel.run(async ctx=>{
-      const ss=ctx.workbook.worksheets;ss.load("items/name");
-      await ctx.sync();return ss.items.some(x=>x.name===entry.targetName);
-    });
-    if(!exists){
-      entry.status="cancelled";await hbPjSave(entry);continue;
+  if(hbPjRecoveryBusy)throw new Error("Verifikasi ulang jurnal belanja masih berlangsung.");
+  hbPjRecoveryBusy=true;
+  const restored=[];
+  try{
+    const pending=hbPjRead().filter(x=>x.status==="pending");
+    for(const entry of pending){
+      const check=await hbPjInspectInput(entry);
+      if(!check.exists){
+        // No target sheet exists, so the saved intent was never committed
+        // to a sheet of that identity. Do not reuse its purchase quantities.
+        await hbPjSave({...entry,status:"cancelled",cancelledAt:Date.now()});
+        continue;
+      }
+      if(check.errors.length){
+        const details="BELANJA '"+entry.targetName+"' belum cocok dengan jurnal:\n"+
+          check.errors.join("\n")+"\nPeriksa sel di atas dengan nota asli. Tidak ada stok, harga atau nama yang diubah.";
+        throw new Error(details);
+      }
+      // Refresh and compare the still-pending record before saving status.
+      if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+      const latest=hbPjRead().find(x=>x.targetName===entry.targetName);
+      if(!latest)throw new Error("Jurnal "+entry.targetName+" berubah saat diverifikasi.");
+      if(latest.status==="verified"){restored.push(entry.targetName);continue;}
+      if(latest.status!=="pending"||JSON.stringify(latest)!==JSON.stringify(entry))
+        throw new Error("Isi jurnal "+entry.targetName+" berubah. Periksa ulang.");
+      await hbPjSave({...latest,targetId:check.targetId,status:"verified",verifiedAt:Date.now(),recoveredAt:Date.now()});
+      restored.push(entry.targetName);
     }
-    throw new Error("Sheet '"+entry.targetName+
-      "' sudah ada tetapi RIWAYAT INPUT masih PENDING. Jangan membuat shift duplikat; "+
-      "minta Admin meninjau sheet tersebut.");
-  }
+    const msg=restored.length?"Jurnal belanja terverifikasi ulang: "+restored.join(", ")+". Tidak ada stok yang ditambah atau diubah.": "Tidak ada jurnal belanja tertunda.";
+    hbPjRecoveryStatus(msg,false);
+    return restored;
+  }catch(e){
+    hbPjRecoveryStatus(e.message||String(e),true);
+    throw e;
+  }finally{hbPjRecoveryBusy=false;}
+}
+async function hbPjRecheckPendingFromUi(){
+  if(typeof getSetting!=="function"||getSetting("hitunganV4.enabled")!==true)return;
+  if(hbPjCreateBusy||hbPjRecoveryBusy)return;
+  // Do not perform concurrent settings writes with correction/shift jobs.
+  await hbPjWaitForWorkbook();
+  if(hbPjCreateBusy||hbPjRecoveryBusy)return;
+  if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+  if(hbPjCreateBusy||hbPjRecoveryBusy)return;
+  return hbPjCheckPending();
 }
 // Only a real purchase correction is a correction conflict. Background
 // audits get a bounded opportunity to complete before the strict preflight.
@@ -443,16 +521,16 @@ function hbPjInstallCreationWrapper(){
     if(typeof displayTransferWrapped!=="undefined"&&!displayTransferWrapped)return;
     const original=createNewDaySheet;
     createNewDaySheet=async function(person,name,purchaseData){
-      if(hbPjCreateBusy)throw new Error("Pembuatan shift lain sedang berlangsung.");
+      if(hbPjCreateBusy||hbPjRecoveryBusy)throw new Error("Pembuatan shift atau verifikasi jurnal belanja masih berlangsung.");
       hbPjCreateBusy=true;
       try{
       await hbPjWaitForWorkbook();
       if(typeof refreshShiftSettingsFromWorkbook==="function")
         await refreshShiftSettingsFromWorkbook();
-      await hbPjCheckPending();
       if(typeof hbUcPending==="function"&&hbUcPending())
         throw new Error("Ada koreksi belanja yang belum terverifikasi. Admin perlu memeriksa Koreksi Belanja sebelum shift baru.");
       if(typeof hbUcAssertNoLegacyPending==="function")hbUcAssertNoLegacyPending();
+      await hbPjCheckPending();
       await hbPjWaitForWorkbook();
       // Saving occurs BEFORE V2 creates/clones any worksheet.
       const entry=await hbPjRecordInput(name,purchaseData);
