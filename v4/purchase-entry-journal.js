@@ -1,7 +1,7 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.4.10", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.4.11", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
@@ -627,14 +627,18 @@ function hbPjInstallCreationWrapper(){
       if(typeof hbUcPending==="function"&&hbUcPending())
         throw new Error("Ada koreksi belanja yang belum terverifikasi. Admin perlu memeriksa Koreksi Belanja sebelum shift baru.");
       if(typeof hbUcAssertNoLegacyPending==="function")hbUcAssertNoLegacyPending();
-      try{await hbPjCheckPending();}
-      catch(e){
+      try{
+        if(typeof hbDisplayRecoverBeforeCreate==="function")await hbDisplayRecoverBeforeCreate();
+        await hbPjCheckPending();
+      }catch(e){
         // Keep exact submitted input if the earlier shift blocks creation.
         try{await hbPjBackupBlockedInput(name,purchaseData);}
         catch(backupError){throw new Error((e.message||String(e))+"\nCadangan isian baru juga belum tersimpan: "+(backupError.message||String(backupError)));}
         throw e;
       }
       await hbPjWaitForWorkbook();
+      // Save submitted quantities even if a later formula/display guard fails.
+      await hbPjBackupBlockedInput(name,purchaseData);
       // Saving occurs BEFORE V2 creates/clones any worksheet.
       const entry=await hbPjRecordInput(name,purchaseData);
       let result;
