@@ -17,14 +17,14 @@
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
-    <script src="./purchase-entry-journal.js?v=6.4.9" defer></script>
+    <script src="./purchase-entry-journal.js?v=6.4.10" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.9</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.10</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -232,6 +232,11 @@
           <label class="sr-only" for="productSearch">Cari barang</label>
           <input id="productSearch" type="search" autocomplete="off" placeholder="Cari nama barang" />
 
+          <details id="purchaseInputHistoryDetails" class="security-note" style="margin:8px 0;overflow-wrap:anywhere">
+            <summary style="cursor:pointer;font-weight:600">Riwayat input belanja tersimpan</summary>
+            <p>Catatan belanja lama dan isian percobaan yang tertunda. Tidak otomatis dimasukkan ke belanja baru.</p>
+            <div id="purchaseInputHistory" aria-live="polite"></div>
+          </details>
           <div id="productSummary" class="product-summary"></div>
           <div id="productList" class="product-list" aria-live="polite"></div>
           <p id="packageVariantStatus" class="security-note" role="status" aria-live="polite">Nama varian dapat diedit langsung di tiap paket saat belanja.</p>

@@ -1,7 +1,7 @@
 "use strict";
 // Original purchase-input journal (NOT inferred from stock balances) and
 // staged sub-name/GB changes for purchased packages on the NEXT shift only.
-const HB_PJ_BUILD="6.4.9", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
+const HB_PJ_BUILD="6.4.10", HB_PJ_KEY="hitunganV4.purchaseInputJournalV1";
 const HB_PJ_MAX_ENTRIES=4;
 const HB_PJ_MAX_SETTING_CHARS=16000; // avoid Office document-settings overflow
 const hbPjVariant={sourceId:"",sourceName:"",rows:[],filter:"",edits:new Map()};
@@ -27,6 +27,99 @@ async function hbPjSave(entry){
   setSetting(HB_PJ_KEY,all);
   await saveSettings();
 }
+// Read-only history and backup of submitted, blocked inputs. Never turn
+// an archived entry into a new purchase automatically.
+const HB_PJ_DRAFT_KEY="hitunganV4.blockedPurchaseDraftsV1";
+function hbPjDrafts(){
+  const raw=getSetting(HB_PJ_DRAFT_KEY);
+  return Array.isArray(raw)?raw.filter(x=>x&&Array.isArray(x.rows)):[];
+}
+function hbPjDraftAmounts(data){
+  const result=new Map();
+  for(const [group,items] of [["paket",data?.packages||data?.packets||data?.paket],
+    ["rokok",data?.cigarettes||data?.rokok]]){
+    if(!Array.isArray(items))continue;
+    for(const item of items){
+      if(!item||typeof item!=="object")continue;
+      const keys=group==="paket"?
+        ["newCost","basePrice","costPrice","unitCost","cost","buyPrice","hargaDasar","price","harga"]:
+        ["totalCost","totalPurchase","purchaseTotal","amount","total","spend","buyTotal","totalPrice","hargaBelanja","hargaTotal"];
+      for(const k of keys){
+        const raw=String(item[k]??"").trim();
+        if(/^\d+$/.test(raw)&&Number.isSafeInteger(Number(raw))&&Number(raw)>0){
+          result.set(group+":"+Number(item.row),{amount:Number(raw),kind:group==="paket"?"harga dasar":"total modal belanja"});
+          break;
+        }
+      }
+    }
+  }
+  return result;
+}
+async function hbPjBackupBlockedInput(target,purchaseData){
+  const rows=hbPjPurchases(purchaseData);
+  if(!rows.length)return;
+  const amounts=hbPjDraftAmounts(purchaseData);
+  const source=await Excel.run(async ctx=>{
+    const sh=ctx.workbook.worksheets.getActiveWorksheet();
+    sh.load("id,name");
+    const refs=rows.map(x=>{const r=sh.getRange("A"+x.row);r.load("values");return {x,r};});
+    await ctx.sync();
+    return {id:String(sh.id),name:sh.name,rows:refs.map(({x,r})=>({
+      ...x,name:String(r.values[0][0]??"").trim(),
+      ...amounts.get(x.group+":"+x.row)
+    }))};
+  });
+  const entry={targetName:target,sourceName:source.name,sourceId:source.id,
+    rows:source.rows,createdAt:Date.now(),status:"draft",
+    variants:[...hbPjVariant.edits].map(([row,newName])=>({row,newName}))};
+  const list=hbPjDrafts().filter(x=>x.targetName!==target||x.sourceId!==source.id);
+  list.push(entry);
+  const retained=list.slice(-3);
+  if(JSON.stringify(retained).length>15000)throw new Error("Catatan percobaan terlalu besar untuk disimpan.");
+  setSetting(HB_PJ_DRAFT_KEY,retained);await saveSettings();
+  hbPjRenderHistory();
+}
+async function hbPjRemoveCommittedDraft(entry){
+  if(!entry)return;
+  const before=hbPjDrafts();
+  const after=before.filter(x=>x.targetName!==entry.targetName||String(x.sourceId)!==String(entry.sourceId));
+  if(after.length!==before.length){setSetting(HB_PJ_DRAFT_KEY,after);await saveSettings();}
+}
+function hbPjRenderHistory(){
+  const el=hbPjEl("purchaseInputHistory");
+  if(!el)return;
+  const history=hbPjRead(),drafts=hbPjDrafts();
+  el.replaceChildren();
+  const entries=[...history,...drafts.filter(x=>!history.some(y=>
+    y.targetName===x.targetName&&String(y.sourceId)===String(x.sourceId)&&y.status==="verified"))]
+    .sort((a,b)=>Number(b.createdAt||0)-Number(a.createdAt||0));
+  if(!entries.length){
+    el.textContent="Belum ada riwayat input yang tersimpan. Isian lama yang belum sempat dicatat tidak dapat dipulihkan dari jurnal.";
+    return;
+  }
+  for(const entry of entries){
+    const group=document.createElement("details");
+    const label=document.createElement("summary");
+    const status=entry.status==="verified"?"TERVERIFIKASI":
+      entry.status==="pending"?"PENDING — periksa sheet":
+      entry.status==="draft"?"ISIAN TERTUNDA — belum diterapkan dari catatan ini":
+      "PERCOBAAN DIBATALKAN — bukan bukti stok masuk";
+    label.textContent=entry.targetName+" · "+status+" ("+entry.rows.length+" jenis)";
+    group.appendChild(label);
+    const text=document.createElement("div");text.style.cssText="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:6px 0";
+    const variants=new Map((entry.variants||[]).map(x=>[x.row,x.newName]));
+    text.textContent="Sumber: "+entry.sourceName+"\n"+entry.rows.map(x=>{
+      const qty=x.currentQty??x.initialQty;
+      const changed=x.initialQty!==undefined&&x.initialQty!==qty?
+        " (input awal "+x.initialQty+" pcs)":"";
+      const name=x.group==="paket"&&variants.has(x.row)?x.name+" → "+variants.get(x.row):x.name;
+      return (x.group==="paket"?"Paket":"Rokok")+" "+name+" ["+(x.group==="paket"?"D":"O")+x.row+"]: "+
+        qty+" pcs"+changed+(x.amount?" | "+x.kind+" Rp"+Number(x.amount).toLocaleString("id-ID"):"");
+    }).join("\n");
+    group.appendChild(text);el.appendChild(group);
+  }
+}
+
 function hbPjQty(value){
   const raw=String(value??"").trim();
   if(!/^\d+$/.test(raw))return NaN;
@@ -298,8 +391,9 @@ async function hbPjRecordInput(targetName,purchaseData){
   if(hbPjRead().some(x=>x.targetName===targetName&&x.status!=="cancelled"))
     throw new Error("Catatan input belanja untuk '"+targetName+
       "' sudah ada. Jangan buat sheet duplikat.");
+  const amounts=hbPjDraftAmounts(purchaseData);
   const entry={targetName,sourceName:source.name,sourceId:source.id,
-    createdAt:Date.now(),status:"pending",rows:source.rows,variants};
+    createdAt:Date.now(),status:"pending",rows:source.rows.map(x=>({...x,...amounts.get(x.group+":"+x.row)})),variants};
   await hbPjSave(entry);
   return entry;
 }
@@ -428,6 +522,8 @@ async function hbPjFinalize(entry){
   entry.targetId=await hbPjVerifyInput(entry);
   entry.status="verified";entry.verifiedAt=Date.now();
   await hbPjSave(entry);
+  try{await hbPjRemoveCommittedDraft(entry);}catch(_){}
+  hbPjRenderHistory();
   hbPjVariant.edits.clear();
   hbPjVariant.rows=[];hbPjVariant.sourceId="";hbPjVariant.sourceName="";
   hbPjEl("productList")?.querySelectorAll(".hb-pj-inline-variant").forEach(x=>x.remove());
@@ -472,6 +568,7 @@ async function hbPjCheckPending(){
     }
     const msg=restored.length?"Jurnal belanja terverifikasi ulang: "+restored.join(", ")+". Tidak ada stok yang ditambah atau diubah.": "Tidak ada jurnal belanja tertunda.";
     hbPjRecoveryStatus(msg,false);
+    hbPjRenderHistory();
     return restored;
   }catch(e){
     hbPjRecoveryStatus(e.message||String(e),true);
@@ -530,7 +627,13 @@ function hbPjInstallCreationWrapper(){
       if(typeof hbUcPending==="function"&&hbUcPending())
         throw new Error("Ada koreksi belanja yang belum terverifikasi. Admin perlu memeriksa Koreksi Belanja sebelum shift baru.");
       if(typeof hbUcAssertNoLegacyPending==="function")hbUcAssertNoLegacyPending();
-      await hbPjCheckPending();
+      try{await hbPjCheckPending();}
+      catch(e){
+        // Keep exact submitted input if the earlier shift blocks creation.
+        try{await hbPjBackupBlockedInput(name,purchaseData);}
+        catch(backupError){throw new Error((e.message||String(e))+"\nCadangan isian baru juga belum tersimpan: "+(backupError.message||String(backupError)));}
+        throw e;
+      }
       await hbPjWaitForWorkbook();
       // Saving occurs BEFORE V2 creates/clones any worksheet.
       const entry=await hbPjRecordInput(name,purchaseData);
@@ -565,6 +668,15 @@ function hbPjInstallCreationWrapper(){
 Office.onReady(info=>{
   if(info.host!==Office.HostType.Excel)return;
   const list=hbPjEl("productList"),shopping=hbPjEl("shoppingSection");
+  const hist=hbPjEl("purchaseInputHistoryDetails");
+  if(hist)hist.addEventListener("toggle",async()=>{
+    if(!hist.open)return;
+    try{
+      if(!hbPjCreateBusy&&!hbPjRecoveryBusy&&!(typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)&&
+         typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
+      hbPjRenderHistory();
+    }catch(e){hbPjStatus("Riwayat belum dapat dibaca: "+(e.message||String(e)),true);}
+  });
   if(list&&shopping){
     const watch=new MutationObserver(()=>hbPjScheduleInline());
     watch.observe(list,{childList:true,subtree:true});
