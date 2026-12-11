@@ -298,7 +298,44 @@ function hbDisplaySameIntent(a,b){
     (!a.sourceId||!b.sourceId||String(a.sourceId)===String(b.sourceId))&&
     (!a.targetId||!b.targetId||String(a.targetId)===String(b.targetId));
 }
-async function clearRokokTransferIntent(target){
+// An intent is redundant only if the completed audit proves the identical
+// transfer, not merely the same date or total quantity.
+function hbDisplayCompletedAudit(intent){
+  if(!intent||!Array.isArray(intent.rows)||!intent.rows.length)return null;
+  const seen=new Set();
+  for(const row of intent.rows){
+    if(!Number.isInteger(row.row)||row.row<178||row.row>238||seen.has(row.row)||
+       !row.name||!Number.isSafeInteger(row.qty)||row.qty<=0)return null;
+    seen.add(row.row);
+  }
+  const audit=getRokokTransferAudit(intent.target);
+  if(!audit||audit.status!=="verified"||!hbDisplaySameIntent(intent,audit))return null;
+  for(const item of intent.rows){
+    const verified=audit.rows.find(x=>x.row===item.row);
+    for(const key of ["before","expected","warehouse","bought"]){
+      if(item[key]!==undefined&&verified[key]!==undefined&&item[key]!==verified[key])return null;
+    }
+  }
+  return audit;
+}
+function hbDisplayCheckHistoricalIdentity(intent,audit,order){
+  const index=order.findIndex(s=>s.name===intent.target);
+  const target=order[index],source=order[index+1];
+  if(index<1||!source||source.name!==intent.source||
+     [intent.targetId,audit.targetId].some(id=>id&&String(id)!==String(target.id))||
+     [intent.sourceId,audit.sourceId].some(id=>id&&String(id)!==String(source.id)))
+    throw new Error("Identitas sheet historis '"+intent.target+"' / sumber tidak cocok dengan jurnal. Tidak ada stok yang diubah.");
+}
+async function hbDisplayResolveHistoricalIntent(intent,order){
+  const audit=hbDisplayCompletedAudit(intent);
+  if(!audit)throw new Error("Transfer historis '"+intent.target+"' belum memiliki audit terverifikasi yang identik. Admin perlu memeriksa jurnal; stok tidak diubah otomatis.");
+  hbDisplayCheckHistoricalIdentity(intent,audit,order);
+  // Settings-only cleanup: never replay, recalculate or unprotect history.
+  await clearRokokTransferIntent(intent.target,true);
+  return true;
+}
+
+async function clearRokokTransferIntent(target,allowVerifiedHistoricalResidue=false){
   const previous=readRokokTransferIntent();
   if(!previous||previous.target!==target)return;
   const audit=getRokokTransferAudit(target);
@@ -311,14 +348,20 @@ async function clearRokokTransferIntent(target){
   await saveSettings();
   if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
   const remaining=readRokokTransferIntent();
-  if(remaining&&hbDisplaySameIntent(previous,remaining))
+  if(remaining&&hbDisplaySameIntent(previous,remaining)){
+    // Some Excel Online clients restore stale document settings. For a
+    // historical transfer with identical completed audit, this is redundant
+    // metadata, not permission to replay the transfer.
+    if(allowVerifiedHistoricalResidue&&hbDisplayCompletedAudit(remaining))return;
     throw new Error("Transfer "+target+" sudah cocok dengan stok, tetapi penghapusan status tertunda belum tersimpan di workbook. Tutup add-in pada perangkat lain lalu ulangi.");
+  }
   if(remaining)
     throw new Error("Jurnal transfer berubah dari perangkat lain saat diverifikasi. Tidak ada stok baru yang ditambahkan.");
 }
 async function hbDisplayPrepareNewShift(target,sourceName,purchaseData,expectedSourceId){
   if(hbDisplayRecoveryBusy)throw new Error("Pemulihan transfer display sedang berlangsung.");
-  const prior=readRokokTransferIntent();
+  const rawPrior=readRokokTransferIntent();
+  let prior=rawPrior;
   const transfers=collectDisplayTransfers(sourceName,purchaseData,target);
   const purchase=hbDisplayPurchaseMap(purchaseData);
   const prepared=await Excel.run(async ctx=>{
@@ -331,8 +374,13 @@ async function hbDisplayPrepareNewShift(target,sourceName,purchaseData,expectedS
     const order=[...ss.items].sort((a,b)=>a.position-b.position);
     if(src.name!==sourceName||String(src.id)!==String(expectedSourceId)||String(order[0]?.id)!==String(src.id))
       throw new Error("Sheet sumber transfer berubah; buka sheet terbaru.");
-    if(prior&&ss.items.some(s=>s.name===prior.target))
-      throw new Error("V6.4.12: status transfer '"+prior.target+"' masih tertunda setelah pemeriksaan alur utama. Catatan tidak dihapus paksa. Periksa pesan rincian transfer di atas.");
+    if(prior&&ss.items.some(s=>s.name===prior.target)){
+      const completed=hbDisplayCompletedAudit(prior);
+      if(!completed||prior.target===order[0]?.name)
+        throw new Error("V6.4.13: transfer '"+prior.target+"' masih membutuhkan verifikasi.");
+      hbDisplayCheckHistoricalIdentity(prior,completed,order);
+      prior=null; // Only ignore independently matched, already-completed history.
+    }
     if(readRokokTransferAudit().some(x=>x.status==="pending"&&ss.items.some(s=>s.name===x.target)))
       throw new Error("Ada jurnal transfer display PENDING. Periksa/pulihkan sebelum membuat shift baru.");
     if(prior&&!transfers.length)
@@ -433,11 +481,21 @@ async function hbDisplayMigrateLegacyIntent(intent){
   return migrated;
 }
 async function hbDisplayResolveExistingLatest(){
-  const latest=await Excel.run(async ctx=>{
-    const ws=ctx.workbook.worksheets;ws.load("items/name,items/position");await ctx.sync();
-    return [...ws.items].sort((a,b)=>a.position-b.position)[0]?.name;
+  const order=await Excel.run(async ctx=>{
+    const ws=ctx.workbook.worksheets;ws.load("items/id,items/name,items/position");await ctx.sync();
+    return [...ws.items].sort((a,b)=>a.position-b.position).map(s=>({id:String(s.id),name:s.name}));
   });
+  const latest=order[0]?.name;
   let intent=readRokokTransferIntent();
+  let historicalResolved=false;
+  if(intent&&intent.target!==latest&&order.some(s=>s.name===intent.target)){
+    historicalResolved=await hbDisplayResolveHistoricalIntent(intent,order);
+    intent=readRokokTransferIntent();
+    if(intent&&hbDisplayCompletedAudit(intent)&&intent.target!==latest){
+      hbDisplayCheckHistoricalIdentity(intent,hbDisplayCompletedAudit(intent),order);
+      intent=null;
+    }
+  }
   const audit=getRokokTransferAudit(latest);
   if(intent?.target===latest){
     if(!audit&&intent.build!==648)intent=await hbDisplayMigrateLegacyIntent(intent);
@@ -447,7 +505,7 @@ async function hbDisplayResolveExistingLatest(){
     await clearRokokTransferIntent(latest);
   }else if(audit?.status==="pending"){
     await applyDisplayTransfersToNewSheet(latest,audit.rows,audit.source,null);
-  }else return false;
+  }else if(!historicalResolved)return false;
   // Do NOT clear draft UI/snapshot for the next shift here.
   renderRokokTransferAudit();
   return true;
@@ -459,27 +517,28 @@ async function hbDisplayReconcileInMainPipeline(){
   hbDisplayRecoveryBusy=true;
   try{
     if(typeof refreshShiftSettingsFromWorkbook==="function")await refreshShiftSettingsFromWorkbook();
-    const before=readRokokTransferIntent();
     const state=await Excel.run(async ctx=>{
       const ss=ctx.workbook.worksheets,active=ss.getActiveWorksheet();
       ss.load("items/id,items/name,items/position");active.load("id,name");
       await ctx.sync();
       const sorted=[...ss.items].sort((a,b)=>a.position-b.position);
       return {activeId:String(active.id),latestId:String(sorted[0]?.id),latest:sorted[0]?.name,
-        names:sorted.map(s=>s.name)};
+        names:sorted.map(s=>s.name),order:sorted.map(s=>({id:String(s.id),name:s.name}))};
     });
     if(state.activeId!==state.latestId)
       throw new Error("Buka sheet terbaru '"+state.latest+"' sebelum membuat shift baru.");
-    if(before&&state.names.includes(before.target)&&before.target!==state.latest)
-      throw new Error("Transfer tertunda ada di sheet historis '"+before.target+"', bukan sheet terbaru. Perlu rekonsiliasi Admin; stok historis tidak diubah otomatis.");
     const resolved=await hbDisplayResolveExistingLatest();
     const remaining=readRokokTransferIntent();
-    if(remaining&&state.names.includes(remaining.target))
-      throw new Error("Status transfer "+remaining.target+" masih tertunda setelah pemulihan.");
+    if(remaining&&state.names.includes(remaining.target)){
+      const completed=hbDisplayCompletedAudit(remaining);
+      if(!completed||remaining.target===state.latest)
+        throw new Error("Status transfer "+remaining.target+" masih tertunda setelah pemulihan.");
+      hbDisplayCheckHistoricalIdentity(remaining,completed,state.order);
+    }
     if(resolved)showDisplayTransferMessage("Transfer lama terverifikasi. Input shift berikutnya tetap dipertahankan.",false);
     return resolved;
   }catch(e){
-    showDisplayTransferMessage("V6.4.12 — "+displayErrorText(e),true);
+    showDisplayTransferMessage("V6.4.13 — "+displayErrorText(e),true);
     throw new Error("Pemulihan transfer sebelum sheet baru: "+displayErrorText(e));
   }finally{hbDisplayRecoveryBusy=false;}
 }
@@ -545,12 +604,15 @@ function renderRokokTransferAudit(){
   if(!el)return;
   const rows=readRokokTransferAudit().slice(-5).reverse();
   const unresolved=readRokokTransferIntent();
+  const completed=hbDisplayCompletedAudit(unresolved);
   const note=unresolved
-    ?("BELUM TERVERIFIKASI: "+unresolved.target+" ("+
-       unresolved.rows.reduce((s,r)=>s+Number(r.qty||0),0)+
-       " pcs). JANGAN buat sheet duplikat; periksa F atau hubungi Admin. ")
+    ?(completed
+      ?("AUDIT SELESAI: "+unresolved.target+". Status lama menunggu sinkronisasi; jangan tambahkan stok ulang. ")
+      :("BELUM TERVERIFIKASI: "+unresolved.target+" ("+
+       (unresolved.rows||[]).reduce((s,r)=>s+Number(r.qty||0),0)+
+       " pcs). JANGAN buat sheet duplikat; periksa F atau hubungi Admin. "))
     :"";
-  el.style.color=unresolved?"#b42318":"#166534";
+  el.style.color=unresolved&&!completed?"#b42318":"#166534";
   el.textContent=note+(rows.length?rows.map(x=>
     x.target+": "+(x.status==="verified"?"TERVERIFIKASI":"PERLU DIPERIKSA")+
     " ("+x.rows.length+" barang, "+x.rows.reduce((s,r)=>s+Number(r.qty||0),0)+" pcs)"
