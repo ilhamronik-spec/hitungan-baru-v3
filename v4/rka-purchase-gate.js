@@ -3,8 +3,10 @@
   "use strict";
 
   const COPY_WAIT_MS = 10000;
-  const SYNC_WAIT_MS = 120000;
-  const PLAN_VALID_MS = 15 * 60 * 1000;
+  const RECEIPT_VALID_MS = 15 * 60 * 1000;
+  const RKA_ORIGIN = "https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site";
+  const RKA_RECEIPT_KEY = {"kty":"EC","x":"7lA4s9JgFjvpjdqmmk2-np8DH6fylp7eWVKO6KTUHOA","y":"ciRJJkoh1JcpYC0gGIXyCwNRHNBSYkonxcWfdGhTdmQ","crv":"P-256"};
+  const EXCHANGE_KEY = "hitunganV4.rkaCopyRequest";
   const ADMIN_VALID_MS = 5 * 60 * 1000;
   const ADMIN_LOG = "hitunganV4.rkaPurchaseOverrides";
   const STOCK_MINIMUM = 4;
@@ -17,7 +19,7 @@
   const operators = new Set(["AXIS", "SMARTFREN", "TELKOMSEL", "IM3", "TRI", "XL", "PERDANA"]);
   const watched = new Map(packages.map(([operator, name]) => [itemKey(operator, name), operator + " " + name]));
   const el = id => document.getElementById(id);
-  let snapshot, plan, clearance, refreshPending, dialog, actionBusy, message = "";
+  let snapshot, exchange, clearance, refreshPending, actionBusy, message = "";
   let ownsDisabled = false;
 
   function normalized(value) {
@@ -78,23 +80,68 @@
     });
   }
 
-  function acceptPlan(value) {
-    if (value?.ok !== true || !Array.isArray(value.items)) throw new Error("Daftar belanja RKA tidak lengkap.");
-    const items = new Map();
-    for (const row of value.items) {
-      if (typeof row?.category !== "string" || typeof row.name !== "string") continue;
-      const key = itemKey(row.category, row.name);
-      if (!watched.has(key)) continue;
-      const {qty, stock, target} = row;
-      items.set(key, items.has(key) || !count(target) ? null : {qty,stock,target});
-    }
-    plan = {items, expiresAt:Date.now() + PLAN_VALID_MS};
+  function prepareExchange(view) {
+    const key = fingerprint(view);
+    if (exchange?.fingerprint === key) return exchange;
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(EXCHANGE_KEY));
+      if (cached?.fingerprint === key && /^[a-f0-9-]{36}$/i.test(cached.nonce)) {
+        exchange = cached;
+        return exchange;
+      }
+    } catch (_) {}
+    exchange = {fingerprint:key, nonce:crypto.randomUUID()};
+    try { sessionStorage.setItem(EXCHANGE_KEY,JSON.stringify(exchange)); } catch (_) {}
+    return exchange;
   }
 
-  function quantity(row) {
-    const item = plan?.expiresAt > Date.now() && plan.items.get(row.key);
-    if (!item || !count(row.stock)) return null;
-    return item.stock === row.stock && count(item.qty) ? item.qty : Math.max(0, item.target - row.stock);
+  function invalidateExchange() {
+    exchange = null;
+    try { sessionStorage.removeItem(EXCHANGE_KEY); } catch (_) {}
+  }
+
+  function decode(value) {
+    return Uint8Array.from(atob(value.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
+  }
+
+  async function verifyReceipt(code) {
+    const token = String(code ?? "").trim();
+    if (!/^[-\w]{1,4096}\.[-\w]{86}$/.test(token)) throw new Error("Tempel kode konfirmasi dari halaman Belanja di RKA.");
+    const [body, signature] = token.split(".");
+    const key = await crypto.subtle.importKey("jwk",RKA_RECEIPT_KEY,{name:"ECDSA",namedCurve:"P-256"},false,["verify"]);
+    const valid = await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},key,decode(signature),new TextEncoder().encode(body));
+    if (!valid) throw new Error("Kode konfirmasi RKA tidak valid.");
+    const value = JSON.parse(new TextDecoder().decode(decode(body)));
+    const now = Date.now();
+    if (value?.kind !== "receipt" || !Number.isSafeInteger(value.at) ||
+      value.at > now + 60000 || now - value.at >= RECEIPT_VALID_MS) {
+      throw new Error("Kode konfirmasi sudah kedaluwarsa. Salin Belanja lagi di RKA.");
+    }
+    return value;
+  }
+
+  async function acceptReceipt(code) {
+    const receipt = await verifyReceipt(code);
+    if (refreshPending) await refreshPending;
+    const view = await refresh();
+    const required = mandatory(view);
+    const current = exchange;
+    if (!required.length || current?.nonce !== receipt.nonce || current.fingerprint !== fingerprint(view)) {
+      throw new Error("Konfirmasi ini untuk stok atau sheet yang berbeda. Buka Belanja di RKA dari panel ini.");
+    }
+    const items = Array.isArray(receipt.items) ? new Map(receipt.items.map(row=>[row.key,row])) : new Map();
+    if (items.size !== required.length || required.some(row => {
+      const item = items.get(row.key);
+      return !count(row.stock) || item?.stock !== row.stock || !count(item.qty) || item.qty === 0;
+    })) throw new Error("Konfirmasi RKA belum mencakup semua paket Wajib Belanja.");
+    const readyAt = Math.min(receipt.at,Date.now()) + COPY_WAIT_MS;
+    clearance = {method:"copy",fingerprint:current.fingerprint,readyAt,expiresAt:receipt.at + RECEIPT_VALID_MS,items};
+    el("rkaReceiptCode").value = "";
+    el("rkaReceiptDetails").open = false;
+    message = "";
+    render();
+    setTimeout(render,Math.max(0,readyAt-Date.now()));
+    return receipt.nonce;
   }
 
   function matchingClearance(view, target) {
@@ -112,13 +159,13 @@
     const allowed = snapshot && matchingClearance(snapshot, el("sheetName").value);
     const remaining = allowed ? Math.ceil((allowed.readyAt - Date.now()) / 1000) : 0;
     const blocked = required.length > 0 && (!allowed || remaining > 0);
-    const canCopy = required.length > 0 && required.every(row => quantity(row) > 0);
+    const canOpen = required.length > 0 && required.every(row => count(row.stock));
     panel.hidden = !rows.length && !message;
     el("rkaPurchaseRows").replaceChildren(...rows.map(row => {
       const li = document.createElement("li");
-      const qty = quantity(row);
+      const qty = allowed?.items?.get(row.key)?.qty;
       const cells = snapshot.name + "!" + row.readings.map(reading => reading.cell).join(", ");
-      const buy = " · Wajib belanja" + (qty > 0 ? " " + qty + " pcs" : " · Jumlah RKA perlu dikonfirmasi");
+      const buy = " · Wajib belanja" + (qty > 0 ? " " + qty + " pcs" : "");
       if (row.duplicate && row.stock === null) {
         const low = row.readings.filter(reading => count(reading.stock) && reading.stock <= STOCK_MINIMUM);
         li.textContent = row.name + " · Nama paket ganda · " + cells +
@@ -133,15 +180,21 @@
     }));
     el("rkaPurchaseStatus").textContent = remaining > 0 ? "Daftar disalin. Buat Sheet Baru tersedia dalam " + remaining + " detik." :
       allowed ? (allowed.method === "admin" ? "Izin Admin aktif untuk satu pembuatan sheet." : "Buat Sheet Baru sudah tersedia.") :
-      message || (blocked ? "Salin daftar belanja RKA atau gunakan Izin Admin untuk melanjutkan." : "");
+      message || (blocked ? (canOpen ? "Buka Belanja di RKA, lalu klik Salin Belanja di sana." :
+        "Periksa nama paket ganda di worksheet atau gunakan Izin Admin.") : "");
     const form = el("newDayForm");
     const secured = form.classList.contains("security-disabled");
-    el("rkaSyncPurchase").hidden = !required.length;
-    el("rkaCopyPurchase").hidden = !required.length;
-    el("rkaSyncPurchase").disabled = secured || !required.length;
-    el("rkaSyncPurchase").textContent = dialog ? "Hentikan sinkronisasi" : "Sinkron Belanja RKA";
-    el("rkaSignIn").hidden = !required.length;
-    el("rkaCopyPurchase").disabled = secured || actionBusy || !canCopy || Boolean(allowed);
+    const link = el("rkaOpenPurchase");
+    link.hidden = secured || !canOpen || Boolean(allowed);
+    const fallback = el("rkaReceiptDetails");
+    fallback.hidden = link.hidden;
+    if (!link.hidden) {
+      const run = prepareExchange(snapshot);
+      const url = new URL("/hitungan-belanja",RKA_ORIGIN);
+      url.searchParams.set("excel",run.nonce);
+      url.searchParams.set("stok",JSON.stringify(required.map(({key,stock})=>[key,stock])));
+      link.href = url.href;
+    }
     el("rkaAdminPurchase").hidden = !required.length;
     el("rkaApprovePurchase").disabled = secured || actionBusy || Boolean(allowed);
     if (blocked && !button.disabled) {
@@ -160,6 +213,7 @@
     if (!refreshPending) {
       refreshPending = readStock().then(current => {
         if (snapshot && fingerprint(snapshot) !== fingerprint(current)) {
+          invalidateExchange();
           clearance = null;
           message = "";
         }
@@ -193,6 +247,7 @@
     const {view, grant} = await checkedClearance(target);
     if (!grant) return;
     clearance = null;
+    invalidateExchange();
     if (grant.method === "admin") {
       const existing = getSetting(ADMIN_LOG);
       const entry = {at:new Date().toISOString(), source:view.name, target:String(target), reason:grant.reason,
@@ -207,44 +262,6 @@
       }
     }
   };
-
-  async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch (_) {
-      const input = document.createElement("textarea");
-      input.value = text;
-      input.style.position = "fixed";
-      input.style.opacity = "0";
-      document.body.appendChild(input);
-      try {
-        input.select();
-        if (!document.execCommand("copy")) throw new Error("Daftar belum tersalin. Coba Salin Belanja lagi.");
-      } finally { input.remove(); }
-    }
-  }
-
-  async function copyPurchase() {
-    if (actionBusy || !snapshot) return;
-    actionBusy = true;
-    render();
-    try {
-      const initial = snapshot;
-      const rows = mandatory(initial).map(row => ({name:row.name, qty:quantity(row)}));
-      if (!rows.length || rows.some(row => !(row.qty > 0))) throw new Error("Muat jumlah belanja dari RKA terlebih dahulu.");
-      await copyText(["Belanja paket", ...rows.map(row => row.name + " — " + row.qty + " pcs")].join("\n"));
-      const copiedAt = Date.now();
-      if (refreshPending) await refreshPending;
-      const latest = await refresh();
-      if (fingerprint(initial) !== fingerprint(latest)) throw new Error("Stok berubah saat menyalin. Salin ulang daftar belanja terbaru.");
-      clearance = {method:"copy", fingerprint:fingerprint(latest), readyAt:copiedAt + COPY_WAIT_MS,
-        expiresAt:copiedAt + PLAN_VALID_MS};
-      message = "";
-      setTimeout(render, COPY_WAIT_MS);
-    } catch (error) { showError(error); }
-    finally { actionBusy = false; render(); }
-  }
 
   async function approvePurchase() {
     if (actionBusy) return;
@@ -269,66 +286,17 @@
     finally { actionBusy = false; render(); }
   }
 
-  function endSync(request, status) {
-    if (dialog !== request) return;
-    dialog = null;
-    clearTimeout(request.timer);
-    request.popup?.close();
-    message = status;
-    render();
-  }
-
-  function syncPlan() {
-    if (dialog) {
-      endSync(dialog, "Sinkronisasi dihentikan. Masuk ke RKA lalu coba lagi.");
-      return;
-    }
-    const nonce = crypto.randomUUID();
-    const url = new URL("./rka-belanja-dialog.html", location.href);
-    url.searchParams.set("nonce", nonce);
-    url.searchParams.set("v", "2");
-    const request = {popup:null, timer:setTimeout(() => {
-      endSync(request, "RKA belum mengirim daftar dalam 2 menit. Buka Masuk ke RKA, lalu coba lagi.");
-    }, SYNC_WAIT_MS)};
-    dialog = request;
-    message = "Buka jendela RKA yang muncul. Jika diminta, masuk ke akun yang punya akses RKA.";
-    render();
-    Office.context.ui.displayDialogAsync(url.href, {height:55,width:45,displayInIframe:false}, result => {
-      if (dialog !== request) {
-        if (result.status === Office.AsyncResultStatus.Succeeded) result.value.close();
-        return;
-      }
-      if (result.status !== Office.AsyncResultStatus.Succeeded) {
-        endSync(request, "Jendela RKA tidak dapat dibuka. Buka Masuk ke RKA, lalu coba lagi.");
-        return;
-      }
-      const popup = result.value;
-      request.popup = popup;
-      popup.addEventHandler(Office.EventType.DialogMessageReceived, event => {
-        // Older hosts provide no origin for same-domain messages.
-        if (dialog !== request || (event.origin && event.origin !== location.origin)) return;
-        let value;
-        try { value = JSON.parse(event.message); }
-        catch (_) { return; }
-        if (value?.type !== "rka-paket" || value.nonce !== nonce) return;
-        try {
-          acceptPlan(value.plan);
-          endSync(request, "Daftar RKA dimuat. Periksa jumlah sebelum menyalin.");
-        } catch (error) { endSync(request, error.message); }
-      });
-      popup.addEventHandler(Office.EventType.DialogEventReceived, () => {
-        request.popup = null;
-        endSync(request, "Jendela RKA tertutup sebelum daftar masuk. Buka Masuk ke RKA, lalu coba lagi.");
-      });
-    });
-  }
-
   Office.onReady(info => {
     if (info.host !== Office.HostType.Excel || !el("rkaPurchaseGate")) return;
     el("menuEmployeeBtn").addEventListener("click", () => refresh().catch(showError));
     el("sheetName").addEventListener("input", render);
-    el("rkaCopyPurchase").addEventListener("click", copyPurchase);
-    el("rkaSyncPurchase").addEventListener("click", syncPlan);
+    el("rkaReceiptApply").addEventListener("click", () => acceptReceipt(el("rkaReceiptCode").value).catch(showError));
+    window.addEventListener("message", event => {
+      if (event.origin !== RKA_ORIGIN || event.data?.type !== "rka-copy-receipt") return;
+      return acceptReceipt(event.data.receipt).then(nonce=>{
+        event.source?.postMessage({type:"rka-copy-accepted",nonce},RKA_ORIGIN);
+      }).catch(showError);
+    });
     el("rkaApprovePurchase").addEventListener("click", approvePurchase);
     el("rkaAdminPin").addEventListener("keydown", event => {
       if (event.key === "Enter") { event.preventDefault(); approvePurchase(); }

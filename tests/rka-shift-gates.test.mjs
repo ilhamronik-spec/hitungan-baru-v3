@@ -2,18 +2,22 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import {generateKeyPairSync, sign} from "node:crypto";
 
 const source = name => readFileSync(new URL("../v4/" + name, import.meta.url), "utf8");
 const stockRow = (name, stock) => [name, "", "", "", stock];
+const keys = generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+const testPublicKey = JSON.stringify(keys.publicKey.export({format:"jwk"}));
+const rkaOrigin = "https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site";
 
 function purchasePanel() {
   let time = 1700000000000;
   let rows = [stockRow("IM3"), stockRow("5GB/2H", 5)];
-  let copied, appReady, openUrl, clipboardFails = false;
+  let appReady, ack;
   const elements = new Map();
   const settings = new Map();
   const handlers = new Map();
-  const timers = new Map();
+  const storage = new Map();
   function element(id) {
     if (!elements.has(id)) {
       elements.set(id, {value:"", style:{}, classList:{contains:()=>false}, addEventListener:(name, fn)=>{
@@ -22,45 +26,47 @@ function purchasePanel() {
     }
     return elements.get(id);
   }
-  const dialogEvents = new Map();
   const context = vm.createContext({
-    window:{}, URL, location:new URL("https://ilhamronik-spec.github.io/hitungan-baru-v3/v4/taskpane.html"),
-    crypto:{randomUUID:()=>"1aaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"},
+    window:{addEventListener:(name,fn)=>handlers.set("window/"+name,fn)}, URL, crypto, atob, TextEncoder, TextDecoder,
+    sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     Date:class extends Date { static now(){return time;} },
     document:{getElementById:element,createElement:()=>element(Symbol()),body:{appendChild(){}},execCommand:()=>false},
-    navigator:{clipboard:{writeText:async value=>{
-      if (clipboardFails) throw new Error("blocked");
-      copied=value;
-    }}},
-    setTimeout(fn, ms){timers.set(ms,fn);return ms;}, clearTimeout:ms=>timers.delete(ms), setInterval:()=>1,
+    setTimeout:()=>1, setInterval:()=>1,
     Excel:{run:fn=>fn({workbook:{worksheets:{load(){},items:[
       {id:"older",position:1}, {id:"latest",name:"Shift 1",position:0,getRange(address){
         assert.equal(address,"A5:E75");
         return {values:rows,load(){}};
       }},
     ]}},sync:async()=>{}})},
-    Office:{HostType:{Excel:"excel"},onReady:fn=>{appReady=fn;},AsyncResultStatus:{Succeeded:"ok"},
-      EventType:{DialogMessageReceived:"data",DialogEventReceived:"close"},context:{
-        requirements:{isSetSupported:()=>true},ui:{displayDialogAsync(url, options, done){
-          openUrl=new URL(url);
-          done({status:"ok",value:{addEventHandler:(event,fn)=>dialogEvents.set(event,fn),close(){}}});
-        }},
-      }},
+    Office:{HostType:{Excel:"excel"},onReady:fn=>{appReady=fn;}},
     verifyAdminPin:async pin=>{if(pin!=="test-pin")throw new Error("PIN admin salah.");},
     getSetting:key=>settings.get(key),
     setSetting:(key,value)=>settings.set(key,value),
     saveSettings:async()=>{},
   });
-  vm.runInContext(source("rka-purchase-gate.js"), context);
+  vm.runInContext(source("rka-purchase-gate.js").replace(/const RKA_RECEIPT_KEY = [^;]+;/,
+    "const RKA_RECEIPT_KEY = " + testPublicKey + ";"), context);
   appReady({host:"excel"});
   const click = id => handlers.get(id + "/click")();
+  const open = () => new URL(element("rkaOpenPurchase").href);
+  function makeReceipt(changes={}) {
+    const request=open();
+    assert.equal(request.origin,rkaOrigin);
+    assert.equal(request.pathname,"/hitungan-belanja");
+    const items = JSON.parse(request.searchParams.get("stok")).map(([key,stock])=>({key,stock,qty:12}));
+    const data = {kind:"receipt",nonce:request.searchParams.get("excel"),at:time,items,...changes};
+    const body = Buffer.from(JSON.stringify(data)).toString("base64url");
+    const signature = sign("sha256",Buffer.from(body),{key:keys.privateKey,dsaEncoding:"ieee-p1363"}).toString("base64url");
+    return body+"."+signature;
+  }
   return {
     context,element,click,settings, setRows:newRows=>{rows=newRows;},
-    advance:ms=>{time+=ms;}, clipboardFails:value=>{clipboardFails=value;}, copied:()=>copied,
-    timeout:ms=>timers.get(ms)(),
-    receive:(value, origin="https://ilhamronik-spec.github.io")=>dialogEvents.get("data")({
-      origin,message:JSON.stringify({type:"rka-paket",nonce:openUrl.searchParams.get("nonce"),plan:value}),
+    advance:ms=>{time+=ms;}, open, makeReceipt,
+    apply:code=>{element("rkaReceiptCode").value=code;return click("rkaReceiptApply");},
+    receive:(receipt,origin=rkaOrigin)=>handlers.get("window/message")({
+      origin,data:{type:"rka-copy-receipt",receipt},source:{postMessage(msg){ack=msg;}},
     }),
+    ack:()=>ack,
   };
 }
 
@@ -74,10 +80,9 @@ test("blank closing stock counts as zero and uses an RKA target even when its la
   assert.match(text,/Stok akhir belum berupa angka bulat ≥ 0 · Shift 1!E7/);
   assert.match(text,/Nama paket ganda · Shift 1!E8, E9/);
   await assert.rejects(panel.context.window.preflightRkaPurchaseClearance("Shift 2"),/10 detik/);
-  panel.click("rkaSyncPurchase");
-  panel.receive({ok:true,items:[{category:"AXIS", name:"5GB/5H", stock:null, target:12, qty:null}]});
-  await panel.click("rkaCopyPurchase");
-  assert.match(panel.copied(),/AXIS 5GB\/5H — 12 pcs/);
+  assert.deepEqual(JSON.parse(panel.open().searchParams.get("stok")),[["AXIS/5GB/5H",0]]);
+  await panel.apply(panel.makeReceipt());
+  assert.match(panel.element("rkaPurchaseRows").children[1].textContent,/Wajib belanja 12 pcs/);
   panel.advance(10000);
   await panel.context.window.preflightRkaPurchaseClearance("Shift 2");
 });
@@ -91,22 +96,28 @@ test("a blank cell in a duplicate name still blocks creation if another row has 
   await assert.rejects(panel.context.window.preflightRkaPurchaseClearance("Shift 2"),/10 detik/);
 });
 
-test("a stalled RKA dialog can be stopped, times out and allows retry while the stock gate stays locked", async () => {
+test("Excel requires a valid receipt for this sheet and stock and accepts pasted fallback", async () => {
   const panel = purchasePanel();
   panel.setRows([stockRow("IM3"),stockRow("5/2H",4)]);
   await panel.click("menuEmployeeBtn");
-  panel.click("rkaSyncPurchase");
-  assert.equal(panel.element("rkaSyncPurchase").textContent,"Hentikan sinkronisasi");
-  panel.click("rkaSyncPurchase");
-  assert.match(panel.element("rkaPurchaseStatus").textContent,/dihentikan/);
-  panel.click("rkaSyncPurchase");
-  panel.timeout(120000);
-  assert.match(panel.element("rkaPurchaseStatus").textContent,/Masuk ke RKA/);
-  assert.equal(panel.element("rkaSyncPurchase").disabled,false);
+  const code=panel.makeReceipt();
+  await panel.apply("Belanja paket dari daftar biasa");
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/Tempel kode konfirmasi/);
+  await panel.apply(panel.makeReceipt({nonce:"beda"}));
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/berbeda/);
+  await panel.apply(panel.makeReceipt({kind:"offer"}));
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/kedaluwarsa/);
+  panel.setRows([stockRow("IM3"),stockRow("5/2H",2)]);
+  await panel.apply(code);
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/berbeda/);
   assert.equal(panel.element("createButton").disabled,true);
+  const newCode=panel.makeReceipt();
+  panel.advance(10000);
+  await panel.apply(newCode);
+  await panel.context.window.preflightRkaPurchaseClearance("Shift 2");
 });
 
-test("4 pcs gates creation until 10 seconds after a successful copy; 5 pcs is clear", async () => {
+test("4 pcs gates creation until 10 seconds after the signed website confirmation; 5 pcs is clear", async () => {
   const panel = purchasePanel();
   const {preflightRkaPurchaseClearance:preflight,requireRkaPurchaseClearance:consume} = panel.context.window;
   await panel.click("menuEmployeeBtn");
@@ -116,18 +127,11 @@ test("4 pcs gates creation until 10 seconds after a successful copy; 5 pcs is cl
   await assert.rejects(preflight("Shift 2"),/10 detik/);
   assert.match(panel.element("rkaPurchaseRows").children[0].textContent,/4 pcs.*Wajib belanja/);
   assert.equal(panel.element("createButton").disabled,true);
-  const plan = {ok:true,items:[{category:"IM3", name:"5GB/2H", stock:5, target:15, qty:10}]};
-  panel.click("rkaSyncPurchase");
-  panel.receive(plan, "https://app.example");
-  assert.equal(panel.element("rkaCopyPurchase").disabled,true);
-  panel.receive(plan);
-  panel.clipboardFails(true);
-  await panel.click("rkaCopyPurchase");
-  panel.advance(10000);
+  const code=panel.makeReceipt();
+  await panel.receive(code,"https://app.example");
   await assert.rejects(preflight("Shift 2"),/10 detik/);
-  panel.clipboardFails(false);
-  await panel.click("rkaCopyPurchase");
-  assert.match(panel.copied(),/IM3 5\/2H — 11 pcs/);
+  await panel.receive(code);
+  assert.equal(panel.ack()?.type,"rka-copy-accepted");
   panel.advance(9999);
   await assert.rejects(preflight("Shift 2"),/10 detik/);
   panel.advance(1);
