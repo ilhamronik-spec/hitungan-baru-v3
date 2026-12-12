@@ -2,8 +2,8 @@
 (() => {
   "use strict";
 
-  const RKA_ORIGIN = "https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site";
   const COPY_WAIT_MS = 10000;
+  const SYNC_WAIT_MS = 120000;
   const PLAN_VALID_MS = 15 * 60 * 1000;
   const ADMIN_VALID_MS = 5 * 60 * 1000;
   const ADMIN_LOG = "hitunganV4.rkaPurchaseOverrides";
@@ -40,7 +40,7 @@
   function readRows(grid) {
     const found = new Map();
     let operator = "";
-    for (const [name, , , , stock] of grid) {
+    for (const [index, [name, , , , stock]] of grid.entries()) {
       const label = normalized(name);
       if (operators.has(label)) {
         operator = label;
@@ -49,10 +49,19 @@
       if (!operator) continue;
       const key = itemKey(operator, name);
       if (!watched.has(key)) continue;
-      found.set(key, found.has(key) || !count(stock) ? null : stock);
+      const match = found.get(key);
+      if (match) {
+        match.cells.push("E" + (index + 5));
+        match.stock = null;
+        match.problem = "Nama paket ganda";
+      } else {
+        found.set(key, {cells:["E" + (index + 5)], stock:count(stock) ? stock : null,
+          problem:stock === "" || stock == null ? "Stok akhir kosong" : "Stok akhir belum berupa angka bulat ≥ 0"});
+      }
     }
-    return Array.from(watched, ([key, name]) => ({key, name, stock:found.get(key)}))
-      .filter(row => row.stock === null || row.stock <= STOCK_MINIMUM);
+    return Array.from(found, ([key, row]) => ({key, name:watched.get(key), ...row}))
+      .filter(row => row.stock === null || row.stock <= STOCK_MINIMUM)
+      .sort((a, b) => a.key.localeCompare(b.key));
   }
 
   async function readStock() {
@@ -108,7 +117,8 @@
     el("rkaPurchaseRows").replaceChildren(...rows.map(row => {
       const li = document.createElement("li");
       const qty = quantity(row);
-      if (row.stock === null) li.textContent = row.name + " · Periksa stok di worksheet";
+      if (row.stock === null) li.textContent = row.name + " · " + row.problem + " · " +
+        snapshot.name + "!" + row.cells.join(", ");
       else li.textContent = row.name + " · Stok " + row.stock + " pcs · Wajib belanja" +
         (qty > 0 ? " " + qty + " pcs" : " · Jumlah RKA perlu dikonfirmasi");
       return li;
@@ -120,7 +130,9 @@
     const secured = form.classList.contains("security-disabled");
     el("rkaSyncPurchase").hidden = !required.length;
     el("rkaCopyPurchase").hidden = !required.length;
-    el("rkaSyncPurchase").disabled = secured || Boolean(dialog) || !required.length;
+    el("rkaSyncPurchase").disabled = secured || !required.length;
+    el("rkaSyncPurchase").textContent = dialog ? "Hentikan sinkronisasi" : "Sinkron Belanja RKA";
+    el("rkaSignIn").hidden = !required.length;
     el("rkaCopyPurchase").disabled = secured || actionBusy || !canCopy || Boolean(allowed);
     el("rkaAdminPurchase").hidden = !required.length;
     el("rkaApprovePurchase").disabled = secured || actionBusy || Boolean(allowed);
@@ -249,45 +261,56 @@
     finally { actionBusy = false; render(); }
   }
 
+  function endSync(request, status) {
+    if (dialog !== request) return;
+    dialog = null;
+    clearTimeout(request.timer);
+    request.popup?.close();
+    message = status;
+    render();
+  }
+
   function syncPlan() {
-    if (dialog) return;
-    if (!Office.context.requirements.isSetSupported("DialogOrigin","1.1")) {
-      showError(new Error("Sinkron Belanja memerlukan versi Excel yang mendukung dialog lintas situs."));
+    if (dialog) {
+      endSync(dialog, "Sinkronisasi dihentikan. Masuk ke RKA lalu coba lagi.");
       return;
     }
     const nonce = crypto.randomUUID();
     const url = new URL("./rka-belanja-dialog.html", location.href);
     url.searchParams.set("nonce", nonce);
-    dialog = true;
-    message = "Menyinkronkan daftar belanja RKA…";
+    url.searchParams.set("v", "2");
+    const request = {popup:null, timer:setTimeout(() => {
+      endSync(request, "RKA belum mengirim daftar dalam 2 menit. Buka Masuk ke RKA, lalu coba lagi.");
+    }, SYNC_WAIT_MS)};
+    dialog = request;
+    message = "Buka jendela RKA yang muncul. Jika diminta, masuk ke akun yang punya akses RKA.";
     render();
     Office.context.ui.displayDialogAsync(url.href, {height:55,width:45,displayInIframe:false}, result => {
+      if (dialog !== request) {
+        if (result.status === Office.AsyncResultStatus.Succeeded) result.value.close();
+        return;
+      }
       if (result.status !== Office.AsyncResultStatus.Succeeded) {
-        dialog = null;
-        showError(new Error(result.error?.message || "Jendela RKA tidak dapat dibuka."));
+        endSync(request, "Jendela RKA tidak dapat dibuka. Buka Masuk ke RKA, lalu coba lagi.");
         return;
       }
       const popup = result.value;
-      dialog = popup;
+      request.popup = popup;
       popup.addEventHandler(Office.EventType.DialogMessageReceived, event => {
-        if (dialog !== popup || event.origin !== RKA_ORIGIN) return;
+        // Older hosts provide no origin for same-domain messages.
+        if (dialog !== request || (event.origin && event.origin !== location.origin)) return;
         let value;
         try { value = JSON.parse(event.message); }
         catch (_) { return; }
         if (value?.type !== "rka-paket" || value.nonce !== nonce) return;
-        dialog = null;
-        popup.close();
         try {
           acceptPlan(value.plan);
-          message = "Daftar RKA dimuat. Periksa jumlah sebelum menyalin.";
-          render();
-        } catch (error) { showError(error); }
+          endSync(request, "Daftar RKA dimuat. Periksa jumlah sebelum menyalin.");
+        } catch (error) { endSync(request, error.message); }
       });
       popup.addEventHandler(Office.EventType.DialogEventReceived, () => {
-        if (dialog !== popup) return;
-        dialog = null;
-        message = "Sinkronisasi belum selesai. Buka Sinkron Belanja RKA untuk mencoba lagi.";
-        render();
+        request.popup = null;
+        endSync(request, "Jendela RKA tertutup sebelum daftar masuk. Buka Masuk ke RKA, lalu coba lagi.");
       });
     });
   }

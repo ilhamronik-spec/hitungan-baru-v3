@@ -13,6 +13,7 @@ function purchasePanel() {
   const elements = new Map();
   const settings = new Map();
   const handlers = new Map();
+  const timers = new Map();
   function element(id) {
     if (!elements.has(id)) {
       elements.set(id, {value:"", style:{}, classList:{contains:()=>false}, addEventListener:(name, fn)=>{
@@ -23,7 +24,7 @@ function purchasePanel() {
   }
   const dialogEvents = new Map();
   const context = vm.createContext({
-    window:{}, URL, location:{href:"https://ilhamronik-spec.github.io/hitungan-baru-v3/v4/taskpane.html"},
+    window:{}, URL, location:new URL("https://ilhamronik-spec.github.io/hitungan-baru-v3/v4/taskpane.html"),
     crypto:{randomUUID:()=>"1aaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"},
     Date:class extends Date { static now(){return time;} },
     document:{getElementById:element,createElement:()=>element(Symbol()),body:{appendChild(){}},execCommand:()=>false},
@@ -31,7 +32,7 @@ function purchasePanel() {
       if (clipboardFails) throw new Error("blocked");
       copied=value;
     }}},
-    setTimeout:()=>1, setInterval:()=>1,
+    setTimeout(fn, ms){timers.set(ms,fn);return ms;}, clearTimeout:ms=>timers.delete(ms), setInterval:()=>1,
     Excel:{run:fn=>fn({workbook:{worksheets:{load(){},items:[
       {id:"older",position:1}, {id:"latest",name:"Shift 1",position:0,getRange(address){
         assert.equal(address,"A5:E75");
@@ -56,11 +57,39 @@ function purchasePanel() {
   return {
     context,element,click,settings, setRows:newRows=>{rows=newRows;},
     advance:ms=>{time+=ms;}, clipboardFails:value=>{clipboardFails=value;}, copied:()=>copied,
-    receive:(value, origin="https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site")=>dialogEvents.get("data")({
+    timeout:ms=>timers.get(ms)(),
+    receive:(value, origin="https://ilhamronik-spec.github.io")=>dialogEvents.get("data")({
       origin,message:JSON.stringify({type:"rka-paket",nonce:openUrl.searchParams.get("nonce"),plan:value}),
     }),
   };
 }
+
+test("stock reviews explain exact worksheet cells without classifying blank or duplicate entries as stockouts", async () => {
+  const panel = purchasePanel();
+  panel.setRows([stockRow("AXIS"),stockRow("5GB/5H",""),stockRow("5,5GB/3H","x"),
+    stockRow("8,5GB/3H",12),stockRow("8.5 GB/3H",12)]);
+  await panel.click("menuEmployeeBtn");
+  const text = panel.element("rkaPurchaseRows").children.map(row => row.textContent).join("\n");
+  assert.match(text,/Stok akhir kosong · Shift 1!E6/);
+  assert.match(text,/Stok akhir belum berupa angka bulat ≥ 0 · Shift 1!E7/);
+  assert.match(text,/Nama paket ganda · Shift 1!E8, E9/);
+  await panel.context.window.preflightRkaPurchaseClearance("Shift 2");
+});
+
+test("a stalled RKA dialog can be stopped, times out and allows retry while the stock gate stays locked", async () => {
+  const panel = purchasePanel();
+  panel.setRows([stockRow("IM3"),stockRow("5/2H",4)]);
+  await panel.click("menuEmployeeBtn");
+  panel.click("rkaSyncPurchase");
+  assert.equal(panel.element("rkaSyncPurchase").textContent,"Hentikan sinkronisasi");
+  panel.click("rkaSyncPurchase");
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/dihentikan/);
+  panel.click("rkaSyncPurchase");
+  panel.timeout(120000);
+  assert.match(panel.element("rkaPurchaseStatus").textContent,/Masuk ke RKA/);
+  assert.equal(panel.element("rkaSyncPurchase").disabled,false);
+  assert.equal(panel.element("createButton").disabled,true);
+});
 
 test("4 pcs gates creation until 10 seconds after a successful copy; 5 pcs is clear", async () => {
   const panel = purchasePanel();

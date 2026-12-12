@@ -5,13 +5,47 @@
 <title>Sinkron Belanja RKA</title>
 <p id="status" role="status">Membuka RKA…</p>
 <script>
-  const nonce = new URL(location.href).searchParams.get("nonce");
-  if (/^[a-f0-9-]{36}$/i.test(nonce || "")) {
+  (() => {
+    const current = new URL(location.href);
+    const nonce = current.searchParams.get("nonce");
+    const status = document.getElementById("status");
+    if (!/^[a-f0-9-]{36}$/i.test(nonce || "")) {
+      status.textContent = "Buka Sinkron Belanja dari panel Hitungan Baru.";
+      return;
+    }
+    const storageKey = "rka-dialog-" + nonce;
+    if (current.hash.startsWith("#rka=")) {
+      let saved, message;
+      try { message = decodeURIComponent(current.hash.slice(5)); }
+      catch (_) {
+        status.textContent = "Balasan RKA tidak bisa dibaca. Ulangi Sinkron Belanja RKA.";
+        return;
+      }
+      try {
+        saved = sessionStorage.getItem(storageKey);
+        sessionStorage.removeItem(storageKey);
+      } catch (_) {}
+      // Restore the Office-provided dialogue parameters on the original origin.
+      history.replaceState(null, "", saved || current.pathname + current.search);
+      status.textContent = "Mengirim daftar ke panel Excel…";
+      const office = document.createElement("script");
+      office.src = "https://appsforoffice.microsoft.com/lib/1/hosted/office.js";
+      const help = () => { status.textContent = "Panel belum menerima daftar. Kembali ke Excel lalu jalankan Sinkron Belanja RKA lagi."; };
+      office.onerror = help;
+      office.onload = () => Office.onReady(() => {
+        try { Office.context.ui.messageParent(message); }
+        catch (_) { help(); }
+      });
+      document.head.appendChild(office);
+      setTimeout(help, 10000);
+      return;
+    }
+    try { sessionStorage.setItem(storageKey, current.pathname + current.search + current.hash); }
+    catch (_) {}
     const target = new URL("https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site/hitungan-belanja");
     target.searchParams.set("nonce", nonce);
+    if (current.searchParams.get("v") === "2") target.searchParams.set("transport", "return");
     location.replace(target.href);
-  } else {
-    document.getElementById("status").textContent = "Buka Sinkron Belanja dari panel Hitungan Baru.";
-  }
+  })();
 </script>
 </html>
