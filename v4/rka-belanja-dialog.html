@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Sinkron Belanja RKA</title>
+<p id="status" role="status">Membuka RKA…</p>
+<script>
+  const nonce = new URL(location.href).searchParams.get("nonce");
+  if (/^[a-f0-9-]{36}$/i.test(nonce || "")) {
+    const target = new URL("https://rka-keuangan-statistik.ilhamroni-k.chatgpt.site/hitungan-belanja");
+    target.searchParams.set("nonce", nonce);
+    location.replace(target.href);
+  } else {
+    document.getElementById("status").textContent = "Buka Sinkron Belanja dari panel Hitungan Baru.";
+  }
+</script>
+</html>

@@ -1,7 +1,7 @@
 "use strict";
 
 // V4 safety rules:
-// 1) Sheet baru berstatus sheet kerja maksimal 2,5 jam sejak selesai dibuat.
+// 1) Sheet kerja berakhir setelah 2 jam tanpa aktivitas atau 2,5 jam setelah dibuat.
 // 2) Karyawan boleh menutup shift lebih cepat tanpa PIN; hasilnya full lock.
 // 3) Full lock tetap final untuk kerja biasa; hanya sel anomali terbaru dapat mendapat pengecualian koreksi.
 // 4) Admin -> Buka Sheet Aktif tetap punya safety-net 15 menit.
@@ -12,6 +12,8 @@ const ADMIN_UNLOCK_SHEET_NAME_KEY = "hitunganV4.adminUnlockSheetName";
 const ADMIN_UNLOCK_UNTIL_KEY = "hitunganV4.adminUnlockUntil";
 
 const SHIFT_WORK_WINDOW_MS = 2.5 * 60 * 60 * 1000;
+const SHIFT_IDLE_MS = 2 * 60 * 60 * 1000;
+const SHIFT_ACTIVITY_SAVE_MS = 60 * 1000;
 const GLOBAL_UNLOCK_WINDOW_MS = 90 * 60 * 1000;
 const GLOBAL_UNLOCK_UNTIL_KEY = "hitunganV4.globalUnlockUntil";
 let globalUnlockRelockTimer = null;
@@ -19,6 +21,7 @@ const SHIFT_SHEET_ID_KEY = "hitunganV4.shiftWorkSheetId";
 const SHIFT_SHEET_NAME_KEY = "hitunganV4.shiftWorkSheetName";
 const SHIFT_CREATED_AT_KEY = "hitunganV4.shiftCreatedAt";
 const SHIFT_UNTIL_KEY = "hitunganV4.shiftWorkUntil";
+const SHIFT_LAST_ACTIVITY_KEY = "hitunganV4.shiftLastActivityAt";
 const HB_EXPLICIT_CLOSE_KEY = "hitunganV4.explicitlyClosedSheetsV1";
 function hbIsExplicitlyClosedShift(id){
   const records=typeof getSetting==="function"?getSetting(HB_EXPLICIT_CLOSE_KEY):null;
@@ -52,6 +55,9 @@ let shiftUiTimer = null;
 let hbShiftPipelineBusy = false;
 let shiftAutoLockBusy = false;
 let shiftAutoLockRetryTimer = null;
+let shiftActivity = null;
+let shiftActivityWatch = null;
+let shiftActivitySaving = false;
 const SHIFT_AUTOLOCK_RETRY_MS = 20000;
 
 function persistentAdminUnlockActive() {
@@ -187,11 +193,13 @@ function scheduleShiftAutoLockRetry(delay=SHIFT_AUTOLOCK_RETRY_MS){
 async function auditShiftAutoLock(){
   if(typeof getSetting!=="function"||typeof requireSecret!=="function")return;
   const id=getSetting(SHIFT_SHEET_ID_KEY);
-  const until=Number(getSetting(SHIFT_UNTIL_KEY));
+  const until=shiftWorkDeadline();
   // Proactively recover from an expired timer, including after browser sleep.
   if(id && Number.isFinite(until)&&until>0&&Date.now()>=until){
     await expireShiftWorkWindow();
   }else if(id && Number.isFinite(until)&&until>0){
+    await saveShiftActivityIfDue();
+    await watchShiftActivity(id);
     scheduleShiftWorkRelock(until);
   }else if(id){
     await restoreShiftWorkWindow();
@@ -202,6 +210,75 @@ async function auditShiftAutoLock(){
     await restoreGlobalUnlockWindow();
   }
   if(typeof refreshShiftUi==="function")await refreshShiftUi();
+}
+
+function shiftActivityAt(sheetId){
+  const saved=Number(getSetting(SHIFT_LAST_ACTIVITY_KEY));
+  const local=shiftActivity?.id===String(sheetId)?shiftActivity.at:0;
+  return Math.max(Number.isFinite(saved)?saved:0,local);
+}
+
+function shiftWorkDeadline(){
+  const until=Number(getSetting(SHIFT_UNTIL_KEY));
+  const activity=shiftActivityAt(getSetting(SHIFT_SHEET_ID_KEY));
+  return activity>0?Math.min(until,activity+SHIFT_IDLE_MS):until;
+}
+
+async function saveShiftActivityIfDue(){
+  const activity=shiftActivity;
+  if(!activity||shiftActivitySaving||hbShiftPipelineBusy||shiftAutoLockBusy||
+     String(getSetting(SHIFT_SHEET_ID_KEY))!==activity.id)return;
+  const saved=Number(getSetting(SHIFT_LAST_ACTIVITY_KEY))||0;
+  if(activity.at-saved<SHIFT_ACTIVITY_SAVE_MS)return;
+  shiftActivitySaving=true;
+  try{
+    setSetting(SHIFT_LAST_ACTIVITY_KEY,activity.at);
+    await saveSettings();
+  }catch(error){
+    if(Number(getSetting(SHIFT_LAST_ACTIVITY_KEY))===activity.at)
+      setSetting(SHIFT_LAST_ACTIVITY_KEY,saved);
+    throw error;
+  }finally{shiftActivitySaving=false;}
+}
+
+function recordShiftActivity(sheetId){
+  if(String(getSetting(SHIFT_SHEET_ID_KEY))!==String(sheetId)||
+     hbShiftPipelineBusy||shiftAutoLockBusy||persistentAdminUnlockActive())return;
+  const now=Date.now(), deadline=shiftWorkDeadline();
+  if(!Number.isFinite(deadline)||now>=deadline)return;
+  shiftActivity={id:String(sheetId),at:now};
+  scheduleShiftWorkRelock(shiftWorkDeadline());
+  saveShiftActivityIfDue().catch(e=>shiftSecurityError("Penyimpanan aktivitas shift",e));
+}
+
+async function watchShiftActivity(sheetId){
+  const id=String(sheetId||"");
+  if(!id||shiftActivityWatch?.id===id)return;
+  const previous=shiftActivityWatch;
+  const watch={id,events:[]};
+  shiftActivityWatch=watch;
+  try{
+    if(previous?.events.length){
+      const context=previous.events[0].context;
+      try{await Excel.run(context,async ctx=>{
+        previous.events.forEach(event=>event.remove());
+        await ctx.sync();
+      });}catch(_){/* A removed sheet can no longer emit worksheet events. */}
+    }
+    await Excel.run(async ctx=>{
+      const sheet=ctx.workbook.worksheets.getItem(id);
+      watch.events.push(sheet.onSelectionChanged.add(()=>recordShiftActivity(id)));
+      watch.events.push(sheet.onChanged.add(event=>{
+        if(event?.changeType==="RangeEdited" &&
+           !(typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)&&
+           !(typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy))recordShiftActivity(id);
+      }));
+      await ctx.sync();
+    });
+  }catch(error){
+    if(shiftActivityWatch===watch)shiftActivityWatch=null;
+    throw error;
+  }
 }
 // A legacy sheet may have been created before the timer was registered.
 // It must never remain writable indefinitely simply because the timer key
@@ -230,7 +307,7 @@ async function failCloseUntrackedLatestShift(){
   try{
     await refreshShiftSettingsFromWorkbook();
     const freshId=getSetting(SHIFT_SHEET_ID_KEY);
-    const freshUntil=Number(getSetting(SHIFT_UNTIL_KEY));
+    const freshUntil=shiftWorkDeadline();
     if(freshId){
       if(Number.isFinite(freshUntil)&&freshUntil>Date.now())
         scheduleShiftWorkRelock(freshUntil);
@@ -267,6 +344,7 @@ async function failCloseUntrackedLatestShift(){
     setSetting(SHIFT_SHEET_NAME_KEY,info.name);
     setSetting(SHIFT_CREATED_AT_KEY,createdAt);
     setSetting(SHIFT_UNTIL_KEY,until);
+    setSetting(SHIFT_LAST_ACTIVITY_KEY,Date.now());
     await saveSettings();
     if(until<=Date.now()){
       await expireShiftWorkWindow();
@@ -424,11 +502,15 @@ async function registerNewShiftWorkWindow(expectedSheetName) {
   setSetting(SHIFT_SHEET_NAME_KEY, info.name);
   setSetting(SHIFT_CREATED_AT_KEY, createdAt);
   setSetting(SHIFT_UNTIL_KEY, until);
+  setSetting(SHIFT_LAST_ACTIVITY_KEY, createdAt);
+  shiftActivity=null;
   await saveSettings();
 
-  scheduleShiftWorkRelock(until);
+  scheduleShiftWorkRelock(shiftWorkDeadline());
+  // The sheet already exists. Retry event registration through the audit loop.
+  watchShiftActivity(info.id).catch(e=>shiftSecurityError("Pemantauan aktivitas sheet baru",e));
   await refreshShiftUi();
-  setSecurityStatus(`SHIFT AKTIF — sheet "${info.name}" dapat diisi maksimal 2,5 jam. Setelah itu otomatis full lock.`, false);
+  setSecurityStatus(`SHIFT AKTIF — sheet "${info.name}" dikunci otomatis setelah 2 jam tanpa aktivitas atau saat batas shift 2,5 jam tercapai.`, false);
 }
 
 async function restoreShiftWorkWindow() {
@@ -458,8 +540,15 @@ async function restoreShiftWorkWindow() {
     return;
   }
 
-  if (Date.now() >= until) await expireShiftWorkWindow();
-  else scheduleShiftWorkRelock(until);
+  if (!shiftActivityAt(sheetId) && until>Date.now()){
+    setSetting(SHIFT_LAST_ACTIVITY_KEY,Date.now());
+    await saveSettings();
+  }
+  if (Date.now() >= shiftWorkDeadline()) await expireShiftWorkWindow();
+  else {
+    scheduleShiftWorkRelock(shiftWorkDeadline());
+    await watchShiftActivity(sheetId);
+  }
 
   await refreshShiftUi();
 }
@@ -469,7 +558,7 @@ function scheduleShiftWorkRelock(until) {
   const delay = Math.max(0, Number(until) - Date.now());
   shiftWorkRelockTimer = setTimeout(() => {
     auditShiftAutoLock().catch(e=>{
-      shiftSecurityError("Timer 2,5 jam",e);
+      shiftSecurityError("Timer penguncian shift",e);
       scheduleShiftAutoLockRetry();
     });
   }, delay);
@@ -477,12 +566,22 @@ function scheduleShiftWorkRelock(until) {
 
 async function expireShiftWorkWindow() {
   if(shiftAutoLockBusy)return;
+  if(hbShiftPipelineBusy || (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)){
+    if(!shiftAutoLockRetryTimer)scheduleShiftAutoLockRetry();
+    return;
+  }
   // A stale 2.5h deadline from a previous device/session must not close
   // a newer shift. Always refresh settings before a real full-lock decision.
   await refreshShiftSettingsFromWorkbook();
+  if(shiftAutoLockBusy)return;
+  if(hbShiftPipelineBusy || (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)){
+    if(!shiftAutoLockRetryTimer)scheduleShiftAutoLockRetry();
+    return;
+  }
   const sheetId=getSetting(SHIFT_SHEET_ID_KEY);
   if(!sheetId)return;
-  const until=Number(getSetting(SHIFT_UNTIL_KEY));
+  const until=shiftWorkDeadline();
+  if(!Number.isFinite(until)||until<=0)return;
   if(Number.isFinite(until)&&until>Date.now()){
     scheduleShiftWorkRelock(until);
     return;
@@ -494,6 +593,7 @@ async function expireShiftWorkWindow() {
     return;
   }
   shiftAutoLockBusy=true;
+  const idleExpired=until<Number(getSetting(SHIFT_UNTIL_KEY));
   const sheetName=getSetting(SHIFT_SHEET_NAME_KEY)||"sheet";
   try{
     const pw=requireSecret();
@@ -519,7 +619,7 @@ async function expireShiftWorkWindow() {
     if(shiftAutoLockRetryTimer)clearTimeout(shiftAutoLockRetryTimer);
     shiftAutoLockRetryTimer=null;
     await refreshShiftUi();
-    setSecurityStatus('FULL LOCK TERVERIFIKASI — sheet "'+result+'" sudah ditutup setelah batas 2,5 jam.',false);
+    setSecurityStatus('FULL LOCK TERVERIFIKASI — sheet "'+result+'" dikunci setelah '+(idleExpired?'2 jam tanpa aktivitas.':'batas shift 2,5 jam.'),false);
     // Re-run the newest-sheet anomaly guard ONCE after timed Full Lock.
     // The sheet stays protected; only still-invalid correction inputs may
     // become editable. Never let an audit failure invalidate the completed lock.
@@ -528,7 +628,7 @@ async function expireShiftWorkWindow() {
       catch(e){shiftSecurityError("Pembukaan sel koreksi setelah Full Lock",e);}
     }
   }catch(e){
-    shiftSecurityError('AUTO-LOCK 2,5 jam "'+sheetName+'"',e);
+    shiftSecurityError('AUTO-LOCK shift "'+sheetName+'"',e);
     scheduleShiftAutoLockRetry();
   }finally{
     shiftAutoLockBusy=false;
@@ -587,7 +687,7 @@ async function employeeCloseShiftNow() {
 
 function isEmployeeWorkWindowActiveForSheet(sheetId) {
   const currentId = getSetting(SHIFT_SHEET_ID_KEY);
-  const until = Number(getSetting(SHIFT_UNTIL_KEY));
+  const until = shiftWorkDeadline();
   return Boolean(currentId && currentId === sheetId && Number.isFinite(until) && Date.now() < until);
 }
 
@@ -599,7 +699,7 @@ async function refreshShiftUi() {
 
   const sheetId = getSetting(SHIFT_SHEET_ID_KEY);
   const sheetName = getSetting(SHIFT_SHEET_NAME_KEY) || "";
-  const until = Number(getSetting(SHIFT_UNTIL_KEY));
+  const until = shiftWorkDeadline();
 
   if (persistentAdminUnlockActive()) {
     el.textContent = "ADMIN BEBAS aktif — semua sheet tetap terbuka sampai admin mengunci kembali.";
@@ -608,7 +708,7 @@ async function refreshShiftUi() {
   }
 
   if (!sheetId || !Number.isFinite(until)) {
-    el.textContent = "Tidak ada shift dalam masa pengisian 2,5 jam.";
+    el.textContent = "Tidak ada shift dalam masa pengisian.";
     btn.disabled = true;
     return;
   }
@@ -625,7 +725,7 @@ async function refreshShiftUi() {
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   const timeText = hours > 0 ? `${hours} jam ${minutes} menit` : `${minutes} menit`;
-  el.textContent = `Sheet kerja: ${sheetName} — sisa waktu pengisian sekitar ${timeText}. Karyawan boleh menutup lebih cepat.`;
+  el.textContent = `Sheet kerja ${sheetName} · kunci otomatis sekitar ${timeText} lagi. Aktivitas memperbarui timer diam 2 jam hingga batas shift 2,5 jam.`;
   btn.disabled = false;
 }
 
@@ -637,6 +737,8 @@ async function clearShiftWorkWindowState() {
   settings.remove(SHIFT_SHEET_NAME_KEY);
   settings.remove(SHIFT_CREATED_AT_KEY);
   settings.remove(SHIFT_UNTIL_KEY);
+  settings.remove(SHIFT_LAST_ACTIVITY_KEY);
+  shiftActivity=null;
   await saveSettings();
 }
 

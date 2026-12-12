@@ -86,6 +86,7 @@ function installWrappers(){
     let sourceName="",sourceWasFull=false,displayPlan=null;
     if(typeof hbDisplayPrepareNewShift!=="function"||typeof applyDisplayTransfersToNewSheet!=="function")
       throw new Error("Mesin transfer Display Rokok belum siap. Muat ulang add-in.");
+    await requireRkaPurchaseClearance(sheetName);
     // Snapshot and journal the inputs before V2 clones or clears its form.
     displayPlan=await hbDisplayPrepareNewShift(sheetName,formulaAudit.sheetName,purchaseData,formulaAudit.sheetId);
     try{
@@ -468,7 +469,7 @@ async function maskExistingClosedSheets(){
   if(isGlobalUnlockMode())return;
   const pw=requireSecret();
   const shiftId=String(getSetting("hitunganV4.shiftWorkSheetId")||"");
-  const shiftUntil=Number(getSetting("hitunganV4.shiftWorkUntil"));
+  const shiftUntil=shiftWorkDeadline();
   const shiftActive=Boolean(shiftId && Number.isFinite(shiftUntil) && Date.now()<shiftUntil);
   await Excel.run(async c=>{
     const sheets=c.workbook.worksheets;
@@ -488,6 +489,12 @@ async function maskExistingClosedSheets(){
 
 async function enforceStructure(){const pw=requireSecret();await Excel.run(async c=>{const wb=c.workbook;wb.protection.load("protected");await c.sync();if(!wb.protection.protected){wb.protection.protect(pw);await c.sync();}});}
 async function checkPin(){if(adminSessionAuthenticated)return;throw new Error("Masuk ke Menu Admin menggunakan PIN terlebih dahulu.");}
+
+async function verifyAdminPin(pin){
+  if(!getSetting(CFG.enabled))throw new Error("Pengaman admin belum diaktifkan.");
+  if(!pin)throw new Error("Masukkan PIN admin.");
+  if(await sha256(pin)!==getSetting(CFG.pinHash))throw new Error("PIN admin salah.");
+}
 
 function showRoleMenu(role){
   const choice=by("menuChoice"),employee=by("employeeWorkspace"),gate=by("adminGate"),admin=by("adminWorkspace");
@@ -519,10 +526,8 @@ function setupRoleMenus(){
 async function unlockAdminMenu(){
   const status=by("adminGateStatus");
   try{
-    if(!getSetting(CFG.enabled))throw new Error("Pengaman admin belum diaktifkan.");
     const pin=by("adminGatePin").value;
-    if(!pin)throw new Error("Masukkan PIN admin.");
-    if(await sha256(pin)!==getSetting(CFG.pinHash))throw new Error("PIN admin salah.");
+    await verifyAdminPin(pin);
     by("adminGatePin").value="";
     adminSessionAuthenticated=true;
     by("adminGate").hidden=true;
@@ -599,7 +604,7 @@ async function adminSync(){
     await checkPin();assertGlobalUnlockOff();
     const pw=requireSecret();
     const shiftId=String(getSetting("hitunganV4.shiftWorkSheetId")||"");
-    const shiftUntil=Number(getSetting("hitunganV4.shiftWorkUntil"));
+    const shiftUntil=shiftWorkDeadline();
     const shiftValid=Boolean(shiftId&&Number.isFinite(shiftUntil)&&Date.now()<shiftUntil);
     const current=await Excel.run(async c=>{
       const wb=c.workbook,sheets=wb.worksheets;
@@ -697,7 +702,7 @@ async function lockAllSheetsCore(statusOverride,forceFull=false){
   try{
     const pw=requireSecret();
     const shiftId=String(getSetting("hitunganV4.shiftWorkSheetId")||"");
-    const shiftUntil=Number(getSetting("hitunganV4.shiftWorkUntil"));
+    const shiftUntil=shiftWorkDeadline();
     const validShift=!forceFull&&Boolean(shiftId&&Number.isFinite(shiftUntil)&&
       shiftUntil>Date.now());
     if(forceFull){

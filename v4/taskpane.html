@@ -6,25 +6,26 @@
     <title>Hitungan Baru Aman V4</title>
     <link rel="stylesheet" href="./taskpane.css?v=6.3.10" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-    <script src="./taskpane.js?v=6.4.12" defer></script>
+    <script src="./rka-purchase-gate.js?v=1" defer></script>
+    <script src="./taskpane.js?v=6.4.14" defer></script>
     <script src="./formula-guard.js?v=6.4.9" defer></script>
     <script src="./setup-fix.js?v=6.3.3" defer></script>
     <script src="./display-transfer.js?v=6.4.13" defer></script>
-    <script src="./auto-lock.js?v=6.4.7" defer></script>
+    <script src="./auto-lock.js?v=6.4.14" defer></script>
     <!-- Historical-sheet fail-safe is merged into mines-mask-recovery.js to avoid competing locks. -->
     <script src="./shift-lock-fix.js?v=6.3.3" defer></script>
     <script src="./mines-mask-recovery.js?v=6.3.3" defer></script>
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
-    <script src="./purchase-entry-journal.js?v=6.4.11" defer></script>
+    <script src="./purchase-entry-journal.js?v=6.4.14" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.13</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.14</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -246,6 +247,22 @@
           <span class="button-icon" aria-hidden="true">&#8635;</span>
           <span>Pulihkan Rumus N</span>
         </button>
+
+        <section id="rkaPurchaseGate" class="shopping-section" aria-labelledby="rkaPurchaseTitle" hidden>
+          <h2 id="rkaPurchaseTitle">Peringatan stok paket</h2>
+          <ul id="rkaPurchaseRows"></ul>
+          <p id="rkaPurchaseStatus" class="security-note" role="status"></p>
+          <button id="rkaSyncPurchase" class="secondary-button" type="button">Sinkron Belanja RKA</button>
+          <button id="rkaCopyPurchase" class="secondary-button" type="button" disabled>Salin Belanja</button>
+          <details id="rkaAdminPurchase" class="security-note">
+            <summary>Izin Admin</summary>
+            <label for="rkaAdminReason">Alasan izin</label>
+            <input id="rkaAdminReason" type="text" placeholder="Misalnya stok agen kosong" maxlength="150">
+            <label for="rkaAdminPin">PIN Admin</label>
+            <input id="rkaAdminPin" type="password" autocomplete="off">
+            <button id="rkaApprovePurchase" class="secondary-button" type="button">Izinkan Satu Sheet</button>
+          </details>
+        </section>
 
         <button id="createButton" type="submit">
           <span class="button-icon" aria-hidden="true">+</span>

@@ -637,6 +637,7 @@ function hbPjInstallCreationWrapper(){
         throw e;
       }
       await hbPjWaitForWorkbook();
+      await preflightRkaPurchaseClearance(name);
       // Save submitted quantities even if a later formula/display guard fails.
       await hbPjBackupBlockedInput(name,purchaseData);
       // Saving occurs BEFORE V2 creates/clones any worksheet.
