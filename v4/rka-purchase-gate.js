@@ -33,8 +33,8 @@
   }
 
   const count = value => Number.isSafeInteger(value) && value >= 0;
-  const mandatory = view => view.rows.filter(row => count(row.stock) && row.stock <= STOCK_MINIMUM);
-  const fingerprint = view => JSON.stringify([view.id, mandatory(view).map(row => [row.key, row.stock])]);
+  const mandatory = view => view.rows.filter(row => row.required);
+  const fingerprint = view => JSON.stringify([view.id, mandatory(view).map(row => [row.key, row.stocks])]);
   const normalizeSheetName = value => String(value ?? "").trim().toLowerCase();
 
   function readRows(grid) {
@@ -49,18 +49,18 @@
       if (!operator) continue;
       const key = itemKey(operator, name);
       if (!watched.has(key)) continue;
-      const match = found.get(key);
-      if (match) {
-        match.cells.push("E" + (index + 5));
-        match.stock = null;
-        match.problem = "Nama paket ganda";
-      } else {
-        found.set(key, {cells:["E" + (index + 5)], stock:count(stock) ? stock : null,
-          problem:stock === "" || stock == null ? "Stok akhir kosong" : "Stok akhir belum berupa angka bulat ≥ 0"});
-      }
+      const blank = stock === "" || stock === null;
+      if (!found.has(key)) found.set(key, []);
+      found.get(key).push({cell:"E" + (index + 5), stock:blank ? 0 : count(stock) ? stock : null, blank});
     }
-    return Array.from(found, ([key, row]) => ({key, name:watched.get(key), ...row}))
-      .filter(row => row.stock === null || row.stock <= STOCK_MINIMUM)
+    return Array.from(found, ([key, readings]) => {
+      const stocks = readings.map(row => row.stock);
+      const duplicate = readings.length > 1;
+      const stock = duplicate && !stocks.every(value => value === 0) ? null : stocks[0];
+      const required = stocks.some(value => count(value) && value <= STOCK_MINIMUM);
+      return {key, name:watched.get(key), readings, stocks, stock, required, duplicate};
+    })
+      .filter(row => row.stock === null || row.required)
       .sort((a, b) => a.key.localeCompare(b.key));
   }
 
@@ -86,7 +86,7 @@
       const key = itemKey(row.category, row.name);
       if (!watched.has(key)) continue;
       const {qty, stock, target} = row;
-      items.set(key, items.has(key) || !count(qty) || !count(stock) || !count(target) ? null : {qty,stock,target});
+      items.set(key, items.has(key) || !count(target) ? null : {qty,stock,target});
     }
     plan = {items, expiresAt:Date.now() + PLAN_VALID_MS};
   }
@@ -94,7 +94,7 @@
   function quantity(row) {
     const item = plan?.expiresAt > Date.now() && plan.items.get(row.key);
     if (!item || !count(row.stock)) return null;
-    return item.stock === row.stock ? item.qty : Math.max(0, item.target - row.stock);
+    return item.stock === row.stock && count(item.qty) ? item.qty : Math.max(0, item.target - row.stock);
   }
 
   function matchingClearance(view, target) {
@@ -117,10 +117,18 @@
     el("rkaPurchaseRows").replaceChildren(...rows.map(row => {
       const li = document.createElement("li");
       const qty = quantity(row);
-      if (row.stock === null) li.textContent = row.name + " · " + row.problem + " · " +
-        snapshot.name + "!" + row.cells.join(", ");
-      else li.textContent = row.name + " · Stok " + row.stock + " pcs · Wajib belanja" +
-        (qty > 0 ? " " + qty + " pcs" : " · Jumlah RKA perlu dikonfirmasi");
+      const cells = snapshot.name + "!" + row.readings.map(reading => reading.cell).join(", ");
+      const buy = " · Wajib belanja" + (qty > 0 ? " " + qty + " pcs" : " · Jumlah RKA perlu dikonfirmasi");
+      if (row.duplicate && row.stock === null) {
+        const low = row.readings.filter(reading => count(reading.stock) && reading.stock <= STOCK_MINIMUM);
+        li.textContent = row.name + " · Nama paket ganda · " + cells +
+          (row.required ? buy + " · " + low.map(reading => reading.cell + " " + reading.stock + " pcs").join(", ") : "");
+      } else if (row.stock === null) {
+        li.textContent = row.name + " · Stok akhir belum berupa angka bulat ≥ 0 · " + cells;
+      } else {
+        li.textContent = row.name + " · Stok " + row.stock + " pcs" + buy +
+          (row.readings.some(reading => reading.blank) ? " · Sel stok kosong dihitung 0 · " + cells : "");
+      }
       return li;
     }));
     el("rkaPurchaseStatus").textContent = remaining > 0 ? "Daftar disalin. Buat Sheet Baru tersedia dalam " + remaining + " detik." :
@@ -188,7 +196,7 @@
     if (grant.method === "admin") {
       const existing = getSetting(ADMIN_LOG);
       const entry = {at:new Date().toISOString(), source:view.name, target:String(target), reason:grant.reason,
-        packages:mandatory(view).map(({name,stock}) => ({name,stock}))};
+        packages:mandatory(view).map(({name,stock,readings}) => ({name,stock,readings}))};
       setSetting(ADMIN_LOG, [...(Array.isArray(existing) ? existing.slice(-99) : []), entry]);
       try {
         await saveSettings();

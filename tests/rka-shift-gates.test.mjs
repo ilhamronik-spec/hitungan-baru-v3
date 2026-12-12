@@ -64,16 +64,31 @@ function purchasePanel() {
   };
 }
 
-test("stock reviews explain exact worksheet cells without classifying blank or duplicate entries as stockouts", async () => {
+test("blank closing stock counts as zero and uses an RKA target even when its last stock is unknown", async () => {
   const panel = purchasePanel();
   panel.setRows([stockRow("AXIS"),stockRow("5GB/5H",""),stockRow("5,5GB/3H","x"),
     stockRow("8,5GB/3H",12),stockRow("8.5 GB/3H",12)]);
   await panel.click("menuEmployeeBtn");
   const text = panel.element("rkaPurchaseRows").children.map(row => row.textContent).join("\n");
-  assert.match(text,/Stok akhir kosong · Shift 1!E6/);
+  assert.match(text,/Stok 0 pcs · Wajib belanja.*Sel stok kosong dihitung 0 · Shift 1!E6/);
   assert.match(text,/Stok akhir belum berupa angka bulat ≥ 0 · Shift 1!E7/);
   assert.match(text,/Nama paket ganda · Shift 1!E8, E9/);
+  await assert.rejects(panel.context.window.preflightRkaPurchaseClearance("Shift 2"),/10 detik/);
+  panel.click("rkaSyncPurchase");
+  panel.receive({ok:true,items:[{category:"AXIS", name:"5GB/5H", stock:null, target:12, qty:null}]});
+  await panel.click("rkaCopyPurchase");
+  assert.match(panel.copied(),/AXIS 5GB\/5H — 12 pcs/);
+  panel.advance(10000);
   await panel.context.window.preflightRkaPurchaseClearance("Shift 2");
+});
+
+test("a blank cell in a duplicate name still blocks creation if another row has stock", async () => {
+  const panel = purchasePanel();
+  panel.setRows([stockRow("AXIS"),stockRow("8,5GB/3H",""),stockRow("8.5 GB/3H",12)]);
+  await panel.click("menuEmployeeBtn");
+  const text = panel.element("rkaPurchaseRows").children[0].textContent;
+  assert.match(text,/Nama paket ganda.*Wajib belanja.*E6 0 pcs/);
+  await assert.rejects(panel.context.window.preflightRkaPurchaseClearance("Shift 2"),/10 detik/);
 });
 
 test("a stalled RKA dialog can be stopped, times out and allows retry while the stock gate stays locked", async () => {
