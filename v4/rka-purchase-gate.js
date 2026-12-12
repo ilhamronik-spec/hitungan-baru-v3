@@ -232,7 +232,6 @@
     const pin = input.value;
     input.value = "";
     const reason = el("rkaAdminReason").value.trim();
-    if (!reason) return showError(new Error("Isi alasan Izin Admin, misalnya stok agen kosong."));
     actionBusy = true;
     render();
     try {
