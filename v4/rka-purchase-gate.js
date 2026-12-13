@@ -12,7 +12,8 @@
   const STOCK_MINIMUM = 4;
   const packages = [
     ["TELKOMSEL", "7GB/5H"], ["SMARTFREN", "UNLI 1GB/7H"], ["AXIS", "5GB/5H"],
-    ["AXIS", "5,5GB/3H"], ["AXIS", "6GB/1H"], ["AXIS", "8,5GB/3H"],
+    // AXIS 5,5GB/3H discontinued from mandatory restock; keep regular inventory intact.
+    ["AXIS", "6GB/1H"], ["AXIS", "8,5GB/3H"],
     ["TRI", "12GB/7H"], ["AXIS", "5GB/2H"], ["SMARTFREN", "UNLI 2GB/7H"],
     ["TELKOMSEL", "6GB/2H"], ["TRI", "4GB/3H"], ["IM3", "5/2H"],
   ];
