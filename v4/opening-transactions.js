@@ -2,7 +2,7 @@
 /* V6.4.22 — transactional opening inputs. Only the newly created sheet is
  * written. Source sheet is read-only. Do not change formulas or old records. */
 (function(){
-const BUILD="6.4.22", KEY="hitunganV4.openingTransactionPendingV1", HISTORY="hitunganV4.openingTransactionHistoryV1", BUDGET="hitunganV4.openingBudgetsV1";
+const BUILD="6.4.23", KEY="hitunganV4.openingTransactionPendingV1", HISTORY="hitunganV4.openingTransactionHistoryV1", BUDGET="hitunganV4.openingBudgetsV1";
 const EMPLOYEES=["SFA","PATHUR","FTRY","EGI","ABG","IBU"];
 const CATEGORIES=[
   {id:"transport",name:"Minyak & Transportasi",budget:150000},
@@ -94,6 +94,18 @@ function appendPair(list,pair,label){
 }
 function debtRows(grid){
   return grid.flatMap((r,i)=>positive(r[1])&&!blank(r[0])?[{row:278+i,name:String(r[0]),amount:r[1]}]:[]);
+}
+// Search individual receivables, never aggregate/deduplicate matching names.
+// Numeric search accepts Excel/WA style amounts, e.g. 15.000 or 15000.
+function searchDebtRows(rows,query){
+  const terms=clean(query).toLocaleLowerCase("id-ID").split(/\s+/).filter(t=>t&&t!=="rp");
+  if(!terms.length)return rows.slice();
+  return rows.filter(item=>terms.every(term=>{
+    if(/^#\d+$/.test(term))return String(item.row)===term.slice(1);
+    const money=term.replace(/^rp\.?/,"").replace(/[.,]/g,"");
+    if(/^\d+$/.test(money))return String(item.amount).includes(money);
+    return clean(item.name).toLocaleLowerCase("id-ID").includes(term);
+  }));
 }
 function debtReport(grid){
   const map=new Map();let net=0,positiveTotal=0,negativeTotal=0,unmatched=0;
@@ -209,7 +221,7 @@ function enforceBudget(plan,grant,now=Date.now()){
     throw Error("Anggaran operasional melebihi pagu: "+plan.budget.exceeded.map(r=>r.name+" "+rupiah(-r.remaining)).join("; ")+". Minta PIN Admin.");
   return {reason:grant.reason,at:now};
 }
-const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,debtReport,preparePlan,changesFor,amount,eq};
+const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,searchDebtRows,debtReport,preparePlan,changesFor,amount,eq};
 if(typeof module!=="undefined"&&module.exports){module.exports=api;return;}
 if(typeof window==="undefined")return;
 const el=id=>document.getElementById(id);
@@ -247,15 +259,66 @@ function addOutside(){
   const name=input("text","Nama"),val=input("number","Nominal (Rp)");name.dataset.field="name";val.dataset.field="amount";line(c,[["Nama",name],["Nominal",val]]);
 }
 function addPay(){
-  if(!current){status("Muat daftar piutang dahulu.",true);return;}
+  if(!current){status("Muat daftar piutang dahulu.",true);refreshUi();return;}
   const c=el("hbOpeningPayments");if(c.children.length>=19){status("Maksimal 19 pembayaran.",true);return;}
-  const select=make("select");select.dataset.field="row";const option=make("option","Pilih nama dan nominal piutang");option.value="";select.append(option);
-  debtRows(current.debts).forEach(x=>{const opt=make("option",x.name+" — "+rupiah(x.amount)+" (baris "+x.row+")");opt.value=String(x.row);opt.dataset.name=x.name;opt.dataset.balance=String(x.amount);select.append(opt);});
+  const available=debtRows(current.debts);
+  if(!available.length){status("Tidak ada piutang aktif untuk dibayar.");return;}
+  const search=input("search","Cari nama atau nominal (mis. EGI / 15.000)");
+  search.autocomplete="off";search.setAttribute("aria-label","Cari nama atau nominal piutang");
+  // Keep the existing internal select contract for collect(), stale-source
+  // validation, and full payment. The employee only sees inline search results.
+  const select=make("select");select.dataset.field="row";select.hidden=true;select.style.display="none";
+  const empty=make("option","");empty.value="";select.append(empty);
   const value=input("number","Jumlah pembayaran");value.dataset.field="amount";
-  const row=line(c,[["Piutang",select],["Pembayaran",value]]);
-  const full=make("button","Bayar lunas");full.type="button";full.className="secondary-button";full.addEventListener("click",()=>{const opt=select.selectedOptions[0];if(opt?.dataset.balance){value.value=opt.dataset.balance;invalidate();}});
+  const row=line(c,[["Cari piutang",search],["Pembayaran",value]]);
+  const choices=make("div");choices.className="hb-debt-search-results";
+  choices.setAttribute("role","group");choices.setAttribute("aria-label","Hasil pencarian piutang");
+  const resultCount=make("p");resultCount.className="security-note";resultCount.setAttribute("aria-live","polite");
+  const selected=make("div","Belum memilih piutang");selected.className="hb-debt-selected";
+  selected.setAttribute("aria-live","polite");
+  const amountLabel=row.children[1];
+  row.insertBefore(resultCount,amountLabel);row.insertBefore(choices,amountLabel);
+  row.insertBefore(selected,amountLabel);row.insertBefore(select,amountLabel);
+  const full=make("button","Bayar lunas");full.type="button";full.className="secondary-button";full.disabled=true;
+  full.addEventListener("click",()=>{const opt=select.selectedOptions[0];if(opt?.dataset.balance){value.value=opt.dataset.balance;invalidate();}});
   row.insertBefore(full,row.lastElementChild);
+  const render=()=>{
+    const matches=searchDebtRows(available,search.value);
+    choices.replaceChildren();
+    resultCount.textContent=matches.length+" piutang ditemukan"+(matches.length&&!search.value?" • ketik untuk menyaring":"");
+    if(!matches.length){choices.append(make("p","Tidak ditemukan. Coba nama atau nominal lain."));return;}
+    for(const item of matches){
+      const btn=make("button");btn.type="button";btn.className="hb-debt-option";
+      btn.setAttribute("aria-pressed",String(select.value===String(item.row)));
+      const name=make("strong",item.name);
+      const details=make("span",rupiah(item.amount)+" · baris "+item.row);
+      btn.append(name,details);
+      btn.addEventListener("click",()=>{
+        const changed=select.value!==String(item.row);
+        const opt=make("option",item.name+" — "+rupiah(item.amount)+" (baris "+item.row+")");
+        opt.value=String(item.row);opt.dataset.name=item.name;opt.dataset.balance=String(item.amount);
+        select.replaceChildren(opt);select.value=opt.value;
+        if(changed)value.value=""; // Never carry a payment amount to a different debt.
+        selected.replaceChildren(make("strong","Dipilih: "+item.name),make("span",rupiah(item.amount)+" · baris "+item.row));
+        selected.classList.add("is-selected");full.disabled=false;invalidate();
+        choices.hidden=true;resultCount.textContent="Piutang dipilih. Ketik lagi untuk mengganti.";
+        value.focus();
+      });
+      choices.append(btn);
+    }
+  };
+  const show=()=>{choices.hidden=false;render();};
+  search.addEventListener("input",show);search.addEventListener("focus",show);
+  search.addEventListener("keydown",event=>{
+    if(event.key!=="Enter")return;
+    event.preventDefault();
+    const matches=searchDebtRows(available,search.value);
+    // Enter only selects an unambiguous single result; no implicit submission.
+    if(matches.length===1)choices.querySelector("button")?.click();
+  });
+  show();search.focus();
 }
+
 function addOp(){
   const c=el("hbOpeningOps");if(c.children.length>=121)return;
   const select=make("select");select.dataset.field="category";const o=make("option","Pilih kategori");o.value="";select.append(o);

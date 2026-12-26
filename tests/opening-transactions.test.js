@@ -135,3 +135,15 @@ test("budget bypass scoped to exact source, target, amounts and five-minute gran
   assert.throws(()=>a.enforceBudget(plan(draft({ops:[{...d.ops[0],amount:"120000"}]})),g,100),/Minta PIN Admin/);
   assert.equal(a.enforceBudget(plan(draft()),null,100),null);
 });
+test("search piutang: nama sebagian tanpa beda kapital, nominal Rp dengan/tanpa titik, gabungan, dan baris tetap unik",()=>{
+  const rows=a.debtRows(source().debts);
+  assert.deepEqual(a.searchDebtRows(rows,"eGi").map(x=>x.row),[279,280]);
+  assert.deepEqual(a.searchDebtRows(rows,"Rp 15.000").map(x=>x.row),[279]);
+  assert.deepEqual(a.searchDebtRows(rows,"15000").map(x=>x.row),[279]);
+  assert.deepEqual(a.searchDebtRows(rows,"egi 9.000").map(x=>x.row),[280]);
+  assert.deepEqual(a.searchDebtRows(rows,"#280").map(x=>x.row),[280]);
+  assert.deepEqual(a.searchDebtRows(rows,"").map(x=>x.row),[278,279,280,281]);
+  assert.deepEqual(a.searchDebtRows(rows,"tidak ditemukan"),[]);
+  const duplicates=[{row:278,name:"ABNG",amount:5000},{row:279,name:"abng",amount:5000}];
+  assert.deepEqual(a.searchDebtRows(duplicates,"abng 5.000").map(x=>x.row),[278,279]);
+});

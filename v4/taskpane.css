@@ -485,3 +485,32 @@ button:disabled {
 .purchase-correction-check input { width:auto; flex-shrink:0; margin-top:2px; }
 #purchaseCorrectionPreview { white-space:pre-wrap; overflow-wrap:anywhere; }
 #purchaseCorrectionApply { width:100%; }
+
+/* V6.4.23: compact searchable receivables picker in Excel's narrow sidebar. */
+.hb-debt-search-results {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 204px; overflow-y: auto; overflow-x: hidden;
+  border: 1px solid #dbe3e7; border-radius: 6px; padding: 4px;
+  margin: 4px 0 8px; background: #fff;
+}
+.hb-debt-search-results[hidden] { display: none !important; }
+.hb-debt-search-results p { padding: 6px; margin: 0; font-size: 12px; color: #53616a; }
+.hb-debt-option {
+  display: flex !important; flex-direction: column; align-items: flex-start;
+  gap: 2px; text-align: left; width: 100%; min-width: 0;
+  padding: 7px 9px !important; min-height: 0 !important; margin: 0 !important;
+  border: 1px solid #dbe3e7 !important; border-radius: 5px;
+  color: #173d35 !important; background: #fff !important;
+  overflow-wrap: anywhere; white-space: normal;
+}
+.hb-debt-option:hover,.hb-debt-option:focus-visible,.hb-debt-option[aria-pressed="true"] {
+  background: #e7f4ee !important; border-color: #278169 !important;
+}
+.hb-debt-option strong,.hb-debt-selected strong { font-size: 13px; font-weight: 650; }
+.hb-debt-option span,.hb-debt-selected span { font-size: 12px; color: #53616a; }
+.hb-debt-selected {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 9px; margin: 5px 0 9px; border: 1px dashed #c5cdd1;
+  border-radius: 5px; font-size: 12px; color: #53616a; overflow-wrap: anywhere;
+}
+.hb-debt-selected.is-selected { background: #e7f4ee; border: 1px solid #278169; color: #173d35; }
