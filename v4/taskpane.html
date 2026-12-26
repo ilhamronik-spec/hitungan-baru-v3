@@ -21,13 +21,14 @@
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
     <script src="./purchase-entry-journal.js?v=6.4.19" defer></script>
     <script src="./restock-catalog.js?v=1" defer></script>
+    <script src="./restock-sales-export.js?v=1" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.19</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.20</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -81,6 +82,16 @@
 
       <section id="adminWorkspace" hidden>
         <button id="adminLogoutBtn" type="button" class="secondary-button">Keluar dari Menu Admin</button>
+
+        <section class="security-card" aria-labelledby="hbSalesTitle">
+          <h2 id="hbSalesTitle">Rekap Penjualan Rokok · 1–25 Desember 2026</h2>
+          <p class="security-note">Baca kolom H seluruh shift Desember, tanpa mengubah sel, rumus, stok, atau proteksi.</p>
+          <button id="hbSalesRead" type="button">BACA DATA PENJUALAN</button>
+          <p id="hbSalesStatus" class="security-note" role="status" aria-live="polite">Siap membaca kolom H setiap sheet.</p>
+          <p id="hbSalesSummary" class="security-note" style="white-space:pre-line"></p>
+          <textarea id="hbSalesData" rows="4" readonly hidden aria-label="Rekap penjualan untuk disalin" style="width:100%;overflow-wrap:anywhere"></textarea>
+          <button id="hbSalesCopy" type="button" class="secondary-button" disabled>SALIN REKAP KE CHAT</button>
+        </section>
         <details id="adminSecurity" class="security-card" open hidden>
         <summary>Proteksi Workbook dan Koreksi</summary>
         <input id="adminPin" type="hidden" autocomplete="off" />
