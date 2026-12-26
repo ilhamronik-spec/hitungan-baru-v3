@@ -21,6 +21,13 @@ let shiftCreationInProgress = false;
 let adminSessionAuthenticated = false;
 let adminGlobalUnmaskBusy = false;
 
+// Compatibility with cached taskpane HTML: request the same-origin version
+// check even if the older markup did not include it. Failure is non-blocking.
+if(!window.hbHostedReleaseCheckInstalled){
+  const releaseScript=document.createElement("script");
+  releaseScript.src="./release-check.js?v=1";
+  document.head.appendChild(releaseScript);
+}
 loadV2();
 
 function loadV2(){
