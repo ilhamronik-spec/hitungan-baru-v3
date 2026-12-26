@@ -79,7 +79,7 @@ function installWrappers(){
       }
       await new Promise(resolve=>setTimeout(resolve,600));
     }
-    if(!window.hbOpening||window.hbOpening.BUILD!=="6.4.23")
+    if(!window.hbOpening||window.hbOpening.BUILD!=="6.4.28")
       throw new Error("Modul transaksi pembukaan belum termuat. Muat ulang add-in.");
     await window.hbOpening.pending();
     // Reconcile a stale display journal at the authoritative entry point,
