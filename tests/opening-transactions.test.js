@@ -206,18 +206,31 @@ test("no date correction without two matching chronological anchors and no accid
  assert.equal(sel.corrections.length,0);assert(!sel.selected.some(x=>x.name==="3 november siang"||x.name==="28 november"));
  assert(sel.issues.some(x=>x.includes("2026-12-02")));
 });
-test("EGI primary actual daily sum, ABG/IBU primary ledger only, distinct pathur RFDA; no forced benchmark",()=>{
+test("EGI primary actual daily sum, ABG/IBU/PATHUR primary ledger only, distinct pathur RFDA; no forced benchmark",()=>{
  const monthly={month:"2026-12",start:"2026-11-30",through:"2026-12-25",names:["EGI","ABG","IBU","SFA","RFDA","PATHUR"],issues:[],people:[
  {key:"EGI",total:1183000,items:[],days:[]},{key:"ABG",total:10000,items:[],days:[]},{key:"IBU",total:5000,items:[],days:[]},
  {key:"SFA",total:30000,items:[],days:[]},{key:"RFDA",total:1000,items:[],days:[]},{key:"PATHUR",total:45000,items:[],days:[]}]};
  const ledger=a.debtReport([["egi",100000],["ilham",400000],["mamak",200000],["pathur",5000],["RFDA",9000],["Orang umum",10000]],[],monthly);
  const report=a.staffPrimaryReport(ledger.employee,monthly);
  const values=Object.fromEntries(report.people.map(p=>[p.key,p.primary]));
- assert.deepEqual(values,{EGI:1183000,ABG:400000,IBU:200000,PATHUR:45000,SFA:30000,RFDA:1000});
- assert.equal(report.total,1859000);assert.equal(report.dailyTotal,1259000);assert.equal(report.ledgerTotal,600000);
+ assert.deepEqual(values,{EGI:1183000,ABG:400000,IBU:200000,PATHUR:5000,SFA:30000,RFDA:1000,FTRY:null});
+ assert.equal(report.total,1819000);assert.equal(report.dailyTotal,1214000);assert.equal(report.ledgerTotal,605000);
  assert.equal(a.egiCheck(monthly,"2026-12-25").difference,0);
  monthly.people[0].total=1100000;
  assert.equal(a.egiCheck(monthly,"2026-12-25").difference,-83000);
  assert.equal(a.egiCheck(monthly,"2026-12-26"),null);
  assert.equal(a.staffPrimaryReport(ledger.employee,null).total,null);
+});
+
+test("PATHUR aliases BNG FHTUR and BG FTHUR appear in primary outstanding, never add duplicated daily debt; ABG ledger descriptions reconcile",()=>{
+ const monthly={names:["PATHUR","EGI"],issues:[],people:[{key:"PATHUR",total:20000,items:[],days:[]},{key:"EGI",total:9000,items:[],days:[]}]};
+ const rows=[["bng fhtur",160000],["bg fthur",7000],["PATHUR",20000],["BPK FATHUR",10000],["RFDA",5000],["abng pkaet",3000],["abng byr hutang",-1000],["ILHAM",5000]];
+ const r=a.debtReport(rows,[],monthly);
+ const p=a.staffPrimaryReport(r.employee,monthly).people.find(p=>p.key==="PATHUR");
+ assert.equal(p.primary,187000);assert.equal(p.primarySource,"ledger");assert.equal(p.monthly.total,20000);
+ assert.deepEqual(p.items.map(x=>x.name),["bng fhtur","bg fthur","PATHUR"]);
+ assert.deepEqual(r.public.people.map(p=>p.name),["BPK FATHUR"]);
+ assert.equal(r.employee.people.find(p=>p.key==="ABG").total,7000);
+ assert.equal(r.employee.people.find(p=>p.key==="RFDA").total,5000);
+ assert.equal(r.employee.people.find(p=>p.key==="FTRY").total,0);
 });

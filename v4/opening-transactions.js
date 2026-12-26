@@ -2,7 +2,7 @@
 /* V6.4.22 — transactional opening inputs. Only the newly created sheet is
  * written. Source sheet is read-only. Do not change formulas or old records. */
 (function(){
-const BUILD="6.4.23", KEY="hitunganV4.openingTransactionPendingV1", HISTORY="hitunganV4.openingTransactionHistoryV1", BUDGET="hitunganV4.openingBudgetsV1";
+const BUILD="6.4.28", KEY="hitunganV4.openingTransactionPendingV1", HISTORY="hitunganV4.openingTransactionHistoryV1", BUDGET="hitunganV4.openingBudgetsV1";
 const EMPLOYEES=["SFA","PATHUR","FTRY","EGI","ABG","IBU"];
 // Former employees retain their own identity and outstanding balances.
 const FORMER_EMPLOYEES=["RFDA"];
@@ -27,9 +27,12 @@ const aliasKey=v=>nname(v).replace(/[\s.\-_]+/g,"");
 function addAliases(canonical,names){for(const n of names)ALIAS.set(aliasKey(n),canonical);}
 addAliases("IBU",["IBU","MAMAK"]);
 const titles=["BG","ABG","ABNG","ABANG","BANG","BNG"];
-const pathurNames=["PATHUR","PATUR","FATHUR","FATUR","FHTUR","PATHR","FATHR"];
+const pathurNames=["PATHUR","PATUR","FATHUR","FATUR","FHTUR","FTHUR","PTHUR","PATHR","FATHR"];
 addAliases("PATHUR",[...pathurNames,...titles.flatMap(t=>pathurNames.map(n=>t+n))]);
 addAliases("ABG",[...titles,"ILHAM","ILHM","ILHAMM","ILHAm",...titles.flatMap(t=>["ILHAM","ILHM","ILHAMM","HAM"].map(n=>t+n))]);
+// Existing ledger descriptions verified in the latest workbook. Map only exact
+// descriptions; never apply an unrestricted prefix match to other debtors.
+addAliases("ABG",["ABNG BYR HUTANG","ABNG PKAET","ABNG PAKET"]);
 const debtName=v=>ALIAS.get(aliasKey(v))||nname(v);
 const isFormula=v=>typeof v==="string"&&v.startsWith("=");
 const pureText=(v,label)=>{
@@ -139,6 +142,10 @@ function debtReport(grid,staff=[],monthly=null){
     const p=map.get(entry.key)||{key:entry.key,name:entry.key,total:0,positive:0,negative:0,items:[],category:"employee",former:former.has(entry.key)};
     p.monthly=entry;map.set(entry.key,p);
   }
+  // Display every current and former employee even if both sources are empty.
+  if(monthly)for(const key of new Set([...active,...former])){
+    if(!map.has(key))map.set(key,{key,name:key,total:0,positive:0,negative:0,items:[],category:"employee",former:former.has(key)});
+  }
   const people=[...map.values()].sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,"id"));
   const group=category=>{
     const entries=people.filter(p=>p.category===category);
@@ -225,10 +232,10 @@ function monthlyStaffReport(records,coverage,month){
   }
   return {month,start:coverage.start,through:coverage.through,people:[...entries.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key,"id")),names:[...names],total,positiveTotal,negativeTotal,issues,corrections:coverage.corrections||[],days:coverage.days,sheets:records.length};
 }
-// Confirmed exception: ABG/Ilham and IBU show current outstanding from A:B.
+// Confirmed exceptions: ABG/Ilham, IBU and PATHUR show outstanding from A:B.
 // All other staff show accumulated daily loans from K:M. Never sum both bases
 // for one person. This mixed management recap is not the workbook A:B total.
-const LEDGER_STAFF=new Set(["ABG","IBU"]);
+const LEDGER_STAFF=new Set(["ABG","IBU","PATHUR"]);
 function staffPrimaryReport(group,monthly){
   const people=group.people.map(p=>{
     const ledger=LEDGER_STAFF.has(p.key);
@@ -698,7 +705,7 @@ function renderStaffGroup(group,monthly,sourceDate){
   const note=make("div");note.className="hb-debt-monthly";
   if(monthly){
     note.append(make("strong",dateLabel(monthly.start)+" – "+dateLabel(monthly.through)),make("p",monthly.sheets+" sheet · "+monthly.days+" hari terbaca."));
-    note.append(make("p","Karyawan harian K:M: "+rupiah(recap.dailyTotal)+" · ABG/IBU saldo A:B: "+rupiah(recap.ledgerTotal)));
+    note.append(make("p","Karyawan harian K:M: "+rupiah(recap.dailyTotal)+" · ABG/IBU/PATHUR saldo A:B: "+rupiah(recap.ledgerTotal)));
     if(monthly.corrections.length||monthly.issues.length){
       const issues=make("details");issues.append(make("summary","Cek cakupan & nama sheet ("+(monthly.corrections.length+monthly.issues.length)+")"));
       monthly.corrections.forEach(x=>issues.append(make("p","Pencocokan: "+x)));monthly.issues.forEach(x=>issues.append(make("p","Periksa: "+x)));note.append(issues);
@@ -711,6 +718,15 @@ function renderStaffGroup(group,monthly,sourceDate){
     d.append(make("summary",caption));
     if(p.primarySource==="ledger"){
       d.append(make("p","Sumber: saldo piutang bawah A:B (sesuai pengecualian)."));ledgerLines(p,d);
+      const history=make("details");history.className="hb-debt-history";
+      history.append(make("summary",p.monthly?"Rekap harian pembanding (tidak dijumlahkan): "+rupiah(p.monthly.total):"Rekap harian pembanding: belum ada catatan"));
+      if(p.monthly)for(const day of p.monthly.days){
+        const line=make("details");line.className="hb-debt-history";
+        line.append(make("summary",dateLabel(day.date)+" — "+rupiah(day.total)));
+        for(const x of day.shifts)line.append(make("p",x.sheet+" · M"+x.row+" · "+rupiah(x.amount)));
+        history.append(line);
+      }
+      d.append(history);
     }else{
       d.append(make("p","Sumber: hutang harian K16:M22, dijumlahkan per tanggal."));
       if(p.key==="EGI"){
@@ -727,7 +743,7 @@ function renderStaffGroup(group,monthly,sourceDate){
         for(const x of day.shifts)line.append(make("p",x.sheet+" · M"+x.row+" · "+rupiah(x.amount)));
         d.append(line);
       }
-      if(p.items.length){
+      {
         const comparison=make("details");comparison.className="hb-debt-history";
         comparison.append(make("summary","Saldo A:B pembanding (tidak dijumlahkan): "+rupiah(p.total)));
         ledgerLines(p,comparison);d.append(comparison);
