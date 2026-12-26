@@ -148,22 +148,56 @@ function debtReport(grid,staff=[],monthly=null){
 }
 // Monthly daily debt record uses M16:M22 from each distinct shift. These amounts
 // describe new debt recorded during the month; do not add them to the current ledger.
-function monthlyStaffSheets(items,month,now=new Date()){
-  const byDay=new Map(),issues=[];
-  for(const item of items){
-    if(period(item.name,now)!==month)continue;
-    const day=Number(clean(item.name).match(/^\d{1,2}/)?.[0]);
-    const shift=clean(item.name).toLowerCase().match(/(siang|malam|pagi|sore)(?:\s*20\d{2})?$/)?.[1]||"harian";
-    const arr=byDay.get(day)||[];arr.push({...item,day,shift});byDay.set(day,arr);
+const isoShift=(name,now)=>{
+  const month=period(name,now);if(!month)return null;
+  const day=Number(clean(name).match(/^\d{1,2}/)?.[0]);
+  const shift=clean(name).toLowerCase().match(/(siang|malam|pagi|sore)(?:\s*20\d{2})?$/)?.[1]||"harian";
+  return {date:month+"-"+String(day).padStart(2,"0"),day,shift};
+};
+function priorDate(date){const d=new Date(date+"T00:00:00Z");d.setUTCDate(d.getUTCDate()-1);return d.toISOString().slice(0,10);}
+function monthlyStaffSheets(items,month,now=new Date(),includePrev=false,throughDate=null){
+  const first=month+"-01",start=includePrev?priorDate(first):first,byDay=new Map(),issues=[],corrections=[];
+  const positioned=items.every(x=>Number.isFinite(x.position));
+  const ordered=(positioned?[...items].sort((a,b)=>a.position-b.position):items).map(item=>({item,parsed:isoShift(item.name,now)}));
+  for(let i=0;i<ordered.length;i++){
+    const {item,parsed}=ordered[i];if(!parsed)continue;
+    let effective=parsed.date;
+    // A wrong month in a siang/malam label can be resolved only with both
+    // immediate chronological anchors and the counterpart shift on the same day.
+    // Example: 3 Des malam > 3 Nov siang > 2 Des malam. Never rename the tab.
+    if(positioned&&i>0&&i+1<ordered.length){
+      const prev=ordered[i-1].parsed,next=ordered[i+1].parsed;
+      if(prev&&next&&prev.date>=next.date&&(parsed.date>prev.date||parsed.date<next.date)){
+        const samePrev=parsed.shift==="siang"&&prev.shift==="malam"&&prev.day===parsed.day&&priorDate(prev.date)===next.date;
+        const sameNext=parsed.shift==="malam"&&next.shift==="siang"&&next.day===parsed.day&&priorDate(prev.date)===next.date;
+        const inferred=samePrev?prev.date:sameNext?next.date:null;
+        if(inferred&&inferred>=start&&inferred.slice(0,7)===month){
+          effective=inferred;corrections.push(item.name+" → "+effective+" "+parsed.shift+" (urutan sheet)");
+        }
+      }
+    }
+    if(effective<start||effective>=(month+"-32")||(throughDate&&effective>throughDate))continue;
+    const arr=byDay.get(effective)||[];
+    arr.push({...item,day:parsed.day,date:effective,shift:parsed.shift,originalDate:parsed.date});byDay.set(effective,arr);
   }
   const selected=[];
-  for(const [day,rows] of byDay){
+  for(const [date,rows] of byDay){
     const shifts=rows.map(r=>r.shift);
-    if(new Set(shifts).size!==shifts.length||(shifts.length>1&&shifts.includes("harian"))){issues.push("Tanggal "+day+": sheet harian/shift ganda, tidak dijumlahkan.");continue;}
+    if(new Set(shifts).size!==shifts.length||(shifts.length>1&&shifts.includes("harian"))){
+      issues.push(date+": sheet harian/shift ganda, tidak dijumlahkan.");continue;
+    }
     selected.push(...rows);
   }
-  selected.sort((a,b)=>a.day-b.day||a.name.localeCompare(b.name,"id"));
-  return {selected,issues,days:new Set(selected.map(r=>r.day)).size};
+  const shiftOrder={pagi:0,siang:1,sore:2,malam:3,harian:0};
+  selected.sort((a,b)=>a.date.localeCompare(b.date)||(shiftOrder[a.shift]??0)-(shiftOrder[b.shift]??0)||a.name.localeCompare(b.name,"id"));
+  const days=new Set(selected.map(r=>r.date)),through=throughDate||selected.at(-1)?.date||null;
+  if(through&&through>=start){
+    const missing=[];for(let d=new Date(start+"T00:00:00Z");d.toISOString().slice(0,10)<=through;d.setUTCDate(d.getUTCDate()+1)){
+      const day=d.toISOString().slice(0,10);if(!days.has(day))missing.push(day);
+    }
+    if(missing.length)issues.push("Tanggal tanpa sheet tervalidasi: "+missing.join(", "));
+  }
+  return {selected,issues,corrections,days:days.size,start,through};
 }
 function monthlyStaffReport(records,coverage,month){
   const entries=new Map(),names=new Set(),issues=[...coverage.issues];let total=0,positiveTotal=0,negativeTotal=0;
@@ -175,16 +209,41 @@ function monthlyStaffReport(records,coverage,month){
       const [name,,value]=grid[i];
       if(!clean(name)){if(!blank(value)&&value!==0)issues.push(item.name+"!M"+(16+i)+": nominal tanpa nama.");continue;}
       const key=debtName(name);names.add(key);
-      if(duplicates.has(key)){if(!blank(value)&&value!==0)issues.push(item.name+"!K"+(16+i)+": nama ganda, tidak dijumlahkan.");continue;}
-      if(blank(value)||value===0)continue;
-      if(!moneyValid(value)){issues.push(item.name+"!M"+(16+i)+": nominal tidak valid.");continue;}
-      const entry=entries.get(key)||{key,total:0,positive:0,negative:0,items:[]};
-      entry.total+=value;total+=value;
-      if(value>0){entry.positive+=value;positiveTotal+=value;}else{entry.negative+=value;negativeTotal+=value;}
-      entry.items.push({sheet:item.name,row:16+i,name:clean(name),amount:value});entries.set(key,entry);
+      if(duplicates.has(key)){issues.push(item.name+"!K"+(16+i)+": nama ganda, tidak dijumlahkan.");continue;}
+      if(!blank(value)&&!moneyValid(value)){issues.push(item.name+"!M"+(16+i)+": nominal tidak valid.");continue;}
+      const n=blank(value)?0:value;
+      const entry=entries.get(key)||{key,total:0,positive:0,negative:0,items:[],days:[]};
+      entry.total+=n;total+=n;
+      if(n>0){entry.positive+=n;positiveTotal+=n;}else if(n<0){entry.negative+=n;negativeTotal+=n;}
+      const day=item.date||isoShift(item.name,new Date())?.date;
+      const detail={sheet:item.name,date:day,shift:item.shift||"harian",row:16+i,name:clean(name),amount:n};
+      if(n!==0)entry.items.push(detail);
+      let daily=entry.days.find(d=>d.date===day);
+      if(!daily){daily={date:day,total:0,shifts:[]};entry.days.push(daily);}
+      daily.total+=n;daily.shifts.push(detail);entries.set(key,entry);
     }
   }
-  return {month,people:[...entries.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key,"id")),names:[...names],total,positiveTotal,negativeTotal,issues,days:coverage.days,sheets:records.length};
+  return {month,start:coverage.start,through:coverage.through,people:[...entries.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key,"id")),names:[...names],total,positiveTotal,negativeTotal,issues,corrections:coverage.corrections||[],days:coverage.days,sheets:records.length};
+}
+// Confirmed exception: ABG/Ilham and IBU show current outstanding from A:B.
+// All other staff show accumulated daily loans from K:M. Never sum both bases
+// for one person. This mixed management recap is not the workbook A:B total.
+const LEDGER_STAFF=new Set(["ABG","IBU"]);
+function staffPrimaryReport(group,monthly){
+  const people=group.people.map(p=>{
+    const ledger=LEDGER_STAFF.has(p.key);
+    const primary=ledger?p.total:monthly&&p.monthly?p.monthly.total:null;
+    return {...p,primary,primarySource:ledger?"ledger":"daily"};
+  }).sort((a,b)=>(b.primary??-Infinity)-(a.primary??-Infinity)||a.name.localeCompare(b.name,"id"));
+  const daily=people.filter(p=>p.primarySource==="daily"),ledger=people.filter(p=>p.primarySource==="ledger");
+  const dailyTotal=monthly?daily.reduce((sum,p)=>sum+(p.primary??0),0):null;
+  const ledgerTotal=ledger.reduce((sum,p)=>sum+p.primary,0);
+  return {people,dailyTotal,ledgerTotal,total:dailyTotal===null?null:dailyTotal+ledgerTotal,partial:!monthly||!!monthly.issues.length};
+}
+function egiCheck(monthly,sourceDate){
+  if(!monthly||monthly.start!=="2026-11-30"||sourceDate!=="2026-12-25")return null;
+  const egi=monthly.people.find(p=>p.key==="EGI");if(!egi)return null;
+  return {actual:egi.total,expected:1183000,difference:egi.total-1183000,complete:!monthly.issues.length};
 }
 function preparePlan(source,draft,target,person,rawBudget,now=new Date()){
   if(!clean(person))throw Error("Nama pemegang shift wajib dipilih.");
@@ -286,7 +345,7 @@ function enforceBudget(plan,grant,now=Date.now()){
     throw Error("Anggaran operasional melebihi pagu: "+plan.budget.exceeded.map(r=>r.name+" "+rupiah(-r.remaining)).join("; ")+". Minta PIN Admin.");
   return {reason:grant.reason,at:now};
 }
-const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,searchDebtRows,debtName,debtReport,monthlyStaffSheets,monthlyStaffReport,preparePlan,changesFor,amount,eq};
+const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,searchDebtRows,debtName,debtReport,monthlyStaffSheets,monthlyStaffReport,staffPrimaryReport,egiCheck,preparePlan,changesFor,amount,eq};
 if(typeof module!=="undefined"&&module.exports){module.exports=api;return;}
 if(typeof window==="undefined")return;
 const el=id=>document.getElementById(id);
@@ -579,14 +638,14 @@ function currentMonthJakarta(){
   const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit"}).formatToParts(new Date());
   return parts.find(x=>x.type==="year").value+"-"+parts.find(x=>x.type==="month").value;
 }
-async function readMonthlyStaff(month,expectedId){
+async function readMonthlyStaff(month,expectedId,sourceDate){
   const getList=()=>Excel.run(async ctx=>{
     const sheets=ctx.workbook.worksheets;sheets.load("items/id,items/name,items/position");await ctx.sync();
     return sheets.items.map(sh=>({id:String(sh.id),name:sh.name,position:sh.position}));
   });
   const list=await getList(),latest=list.reduce((a,b)=>a.position<b.position?a:b);
   if(latest.id!==String(expectedId))throw Error("Sheet terbaru berubah; muat ulang rekap.");
-  const coverage=monthlyStaffSheets(list,month),records=[];
+  const coverage=monthlyStaffSheets(list,month,new Date(),month==="2026-12",sourceDate),records=[];
   for(let i=0;i<coverage.selected.length;i+=8){
     const batch=coverage.selected.slice(i,i+8);
     records.push(...await Excel.run(async ctx=>{
@@ -605,36 +664,78 @@ async function readMonthlyStaff(month,expectedId){
   if(fp(list)!==fp(after))throw Error("Daftar sheet berubah selama pembacaan, muat ulang rekap.");
   return monthlyStaffReport(records,coverage,month);
 }
-function renderDebtGroup(label,group,monthly=null){
+function debtGroupFrame(label,totalText,countText){
   const section=make("details");section.className="hb-debt-group";section.setAttribute("name","hb-debt-report-group");
   const summary=make("summary");
   const title=make("span",label);title.className="hb-debt-group-name";
-  const total=make("strong",rupiah(group.positiveTotal));total.className="hb-debt-group-total";
-  const count=make("small",group.people.length+" nama");count.className="hb-debt-group-count";
+  const total=make("strong",totalText);total.className="hb-debt-group-total";
+  const count=make("small",countText);count.className="hb-debt-group-count";
   summary.append(title,total,count);section.append(summary);
-  const body=make("div");body.className="hb-debt-group-body";
+  const body=make("div");body.className="hb-debt-group-body";section.append(body);
+  return {section,body};
+}
+function ledgerLines(person,node){
+  if(!person.items.length){node.append(make("p","Tidak ada saldo pada tabel bawah."));return;}
+  person.items.forEach(x=>node.append(make("p","A"+x.row+" • "+x.name+" • "+rupiah(x.amount))));
+}
+function renderDebtGroup(label,group){
+  const {section,body}=debtGroupFrame(label,rupiah(group.positiveTotal),group.people.length+" nama · saldo A:B");
   if(group.negativeTotal)body.append(make("p","Saldo bersih "+rupiah(group.net)+" · koreksi lama "+rupiah(group.negativeTotal)));
-  if(monthly){
-    const monthSummary=make("div");monthSummary.className="hb-debt-monthly";
-    monthSummary.append(make("strong","Hutang tercatat bulan "+monthly.month+": "+rupiah(monthly.total)),make("p",monthly.sheets+" sheet · "+monthly.days+" hari terbaca. Bukan tambahan ke saldo piutang saat ini."));
-    if(monthly.issues.length){
-      const issues=make("details");issues.append(make("summary",monthly.issues.length+" catatan data belum valid"));monthly.issues.forEach(x=>issues.append(make("p",x)));monthSummary.append(issues);
-    }
-    body.append(monthSummary);
-  }
   if(!group.people.length)body.append(make("p","Tidak ada piutang."));
   for(const p of group.people){
     const d=make("details");d.className="hb-debt-person";
-    const caption=make("summary",p.name+(p.former?" (mantan karyawan)":"")+" — "+rupiah(p.total)+" ("+p.items.length+" transaksi)");
-    d.append(caption);
-    if(p.monthly){
-      const hist=make("details");hist.className="hb-debt-history";hist.append(make("summary","Hutang bulan ini: "+rupiah(p.monthly.total)+" ("+p.monthly.items.length+" catatan)"));
-      for(const x of p.monthly.items)hist.append(make("p",x.sheet+" · M"+x.row+" · "+x.name+" · "+rupiah(x.amount)));
-      d.append(hist);
-    } else if(monthly)d.append(make("p","Hutang tercatat bulan ini: Rp0 (dari sheet terbaca)"));
-    p.items.forEach(x=>d.append(make("p","A"+x.row+" • "+x.name+" • "+rupiah(x.amount))));body.append(d);
+    d.append(make("summary",p.name+" — "+rupiah(p.total)+" ("+p.items.length+" transaksi)"));ledgerLines(p,d);body.append(d);
   }
-  section.append(body);return section;
+  return section;
+}
+function dateLabel(iso){
+  if(!iso)return "Tanggal belum diketahui";
+  const [y,m,d]=iso.split("-").map(Number);return d+" "+MONTHS[m-1]+" "+y;
+}
+function renderStaffGroup(group,monthly,sourceDate){
+  const recap=staffPrimaryReport(group,monthly);
+  const {section,body}=debtGroupFrame("Rekap hutang karyawan",recap.total===null?"Belum lengkap":rupiah(recap.total),recap.people.length+" nama · "+(recap.partial?"data belum lengkap":"harian + pengecualian"));
+  const note=make("div");note.className="hb-debt-monthly";
+  if(monthly){
+    note.append(make("strong",dateLabel(monthly.start)+" – "+dateLabel(monthly.through)),make("p",monthly.sheets+" sheet · "+monthly.days+" hari terbaca."));
+    note.append(make("p","Karyawan harian K:M: "+rupiah(recap.dailyTotal)+" · ABG/IBU saldo A:B: "+rupiah(recap.ledgerTotal)));
+    if(monthly.corrections.length||monthly.issues.length){
+      const issues=make("details");issues.append(make("summary","Cek cakupan & nama sheet ("+(monthly.corrections.length+monthly.issues.length)+")"));
+      monthly.corrections.forEach(x=>issues.append(make("p","Pencocokan: "+x)));monthly.issues.forEach(x=>issues.append(make("p","Periksa: "+x)));note.append(issues);
+    }
+  }else note.append(make("p","Riwayat harian gagal dibaca; jangan gunakan total karyawan sebagai angka final."));
+  body.append(note);
+  for(const p of recap.people){
+    const d=make("details");d.className="hb-debt-person";
+    const caption=p.name+(p.former?" (mantan karyawan)":"")+" — "+(p.primary===null?"Belum ada catatan":rupiah(p.primary));
+    d.append(make("summary",caption));
+    if(p.primarySource==="ledger"){
+      d.append(make("p","Sumber: saldo piutang bawah A:B (sesuai pengecualian)."));ledgerLines(p,d);
+    }else{
+      d.append(make("p","Sumber: hutang harian K16:M22, dijumlahkan per tanggal."));
+      if(p.key==="EGI"){
+        const check=egiCheck(monthly,sourceDate);
+        if(check){
+          const msg=check.difference===0?"Patokan EGI Rp1.183.000: cocok.":"Patokan EGI Rp1.183.000; selisih "+rupiah(check.difference)+".";
+          const badge=make("p",msg+(check.complete?"":" Cakupan belum lengkap."));badge.className=check.difference===0&&check.complete?"hb-debt-check-pass":"hb-debt-check-warn";d.append(badge);
+        }
+      }
+      if(!p.monthly)d.append(make("p","Belum ada catatan harian yang dapat dipastikan."));
+      else for(const day of p.monthly.days){
+        const line=make("details");line.className="hb-debt-history";
+        line.append(make("summary",dateLabel(day.date)+" — "+rupiah(day.total)));
+        for(const x of day.shifts)line.append(make("p",x.sheet+" · M"+x.row+" · "+rupiah(x.amount)));
+        d.append(line);
+      }
+      if(p.items.length){
+        const comparison=make("details");comparison.className="hb-debt-history";
+        comparison.append(make("summary","Saldo A:B pembanding (tidak dijumlahkan): "+rupiah(p.total)));
+        ledgerLines(p,comparison);d.append(comparison);
+      }
+    }
+    body.append(d);
+  }
+  return section;
 }
 async function report(){
   const button=el("hbOpeningReportBtn"),node=el("hbOpeningDebtReport");
@@ -643,15 +744,20 @@ async function report(){
   try {
     await refreshSettings();const source=await sourceLatest();
     let monthly=null,historyError=null;
-    try{monthly=await readMonthlyStaff(currentMonthJakarta(),source.id);}catch(e){historyError=e.message||String(e);}
+    const sourceDate=isoShift(source.name)?.date||null;
+    const reportMonth=sourceDate?.slice(0,7)||currentMonthJakarta();
+    try{monthly=await readMonthlyStaff(reportMonth,source.id,sourceDate);}catch(e){historyError=e.message||String(e);}
     await checkPin();
     // Recheck source after batched historical reading. A new shift must never be
     // combined with old outstanding balances.
     const latest=await sourceLatest(source.id),r=debtReport(latest.debts,latest.staff,monthly);
     await checkPin();
-    node.replaceChildren(make("p","Sumber: "+latest.name),make("h3","Total piutang positif "+rupiah(r.positiveTotal)),make("p","Saldo bersih: "+rupiah(r.net)+" · Nilai negatif lama: "+rupiah(r.negativeTotal)));
+    node.replaceChildren(make("p","Sheet terbaru: "+latest.name));
     if(historyError)node.append(make("p","Riwayat hutang karyawan bulan ini belum terbaca: "+historyError));
-    node.append(renderDebtGroup("Piutang karyawan",r.employee,monthly),renderDebtGroup("Piutang orang umum",r.public));
+    node.append(renderStaffGroup(r.employee,monthly,sourceDate),renderDebtGroup("Piutang orang umum",r.public));
+    const reconciliation=make("details");reconciliation.className="hb-debt-history";
+    reconciliation.append(make("summary","Pencocokan saldo seluruh tabel A:B"),make("p","Total positif: "+rupiah(r.positiveTotal)+" · saldo bersih: "+rupiah(r.net)+" · negatif lama: "+rupiah(r.negativeTotal)));
+    node.append(reconciliation);
     if(r.unmatchedPositive||r.unmatchedNegative)node.append(make("p","Tanpa nama (belum dikategorikan): "+rupiah(r.unmatchedPositive)+" positif; "+rupiah(r.unmatchedNegative)+" negatif."));
   }finally{button.disabled=false;button.textContent=label;}
 }

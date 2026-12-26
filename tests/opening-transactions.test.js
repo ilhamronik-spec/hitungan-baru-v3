@@ -177,7 +177,7 @@ test("confirmed aliases merge only in report, ABG/Ilham, PATHUR/FATHUR, IBU/MAMA
 test("monthly report reads each shift independently, rejects overlapping daily tabs and preserves old RFDA; current outstanding not double counted",()=>{
  const list=["30 november","1 desember","2 desember siang","2 desember malam","3 desember","3 desember siang","4 desember siang","25 desember malam","1 januari"].map((name,i)=>({id:String(i),name}));
  const selection=a.monthlyStaffSheets(list,"2026-12",now);
- assert.equal(selection.selected.length,5);assert.equal(selection.days,4);assert.equal(selection.issues.length,1);
+ assert.equal(selection.selected.length,5);assert.equal(selection.days,4);assert.equal(selection.issues.length,2);
  const records=selection.selected.map((item,i)=>({item,grid:[[i===0?"RFDA":"PATHUR","",100],["EGI","",50],["MAMAK","",25],["ABG","",0],["SFA","",""],["FTRY","",""],["","",""]]}));
  const m=a.monthlyStaffReport(records,selection,"2026-12");
  assert.equal(m.total,875);assert.equal(m.people.find(p=>p.key==="RFDA").total,100);assert.equal(m.people.find(p=>p.key==="PATHUR").total,400);
@@ -185,4 +185,39 @@ test("monthly report reads each shift independently, rejects overlapping daily t
  assert.equal(ledger.employee.net,92);assert.equal(ledger.net,182);
  assert.equal(ledger.employee.people.find(p=>p.name==="PATHUR").monthly.total,400);
  assert.equal(ledger.employee.people.find(p=>p.name==="EGI").total,0);
+});
+test("30 November anchor and proven mislabelled 3 November siang read as 3 December; RISET copy excluded",()=>{
+ const names=["3 desember malam","3 november siang","2 desember malam","2 desember siang","1 DESEMBER","30 november (RISET)","30 november"];
+ const items=names.map((name,position)=>({name,id:String(position),position}));
+ const selection=a.monthlyStaffSheets(items,"2026-12",now,true,"2026-12-03");
+ assert.equal(selection.start,"2026-11-30");assert.equal(selection.selected.length,6);assert.equal(selection.days,4);
+ assert.equal(selection.issues.length,0);assert.equal(selection.corrections.length,1);
+ assert.equal(selection.selected.find(x=>x.name==="3 november siang").date,"2026-12-03");
+ assert(!selection.selected.some(x=>x.name.includes("RISET")));
+ const amounts={"3 desember malam":15000,"3 november siang":89000,"2 desember malam":20000,"2 desember siang":19000,"1 DESEMBER":30500,"30 november":52500};
+ const records=selection.selected.map(item=>({item,grid:[["SFA","",""],["RFDA","",""],["FTRY","",""],["EGI","",amounts[item.name]],["","",""],["","",""],["","",""]]}));
+ const m=a.monthlyStaffReport(records,selection,"2026-12");
+ const egi=m.people.find(p=>p.key==="EGI");
+ assert.equal(egi.total,226000);assert.deepEqual(egi.days.map(d=>d.total),[52500,30500,39000,104000]);assert.equal(egi.days[3].shifts.length,2);
+});
+test("no date correction without two matching chronological anchors and no accidental inclusion of earlier November",()=>{
+ const items=["3 desember malam","3 november siang","1 desember","28 november","30 november"].map((name,position)=>({name,position,id:String(position)}));
+ const sel=a.monthlyStaffSheets(items,"2026-12",now,true,"2026-12-03");
+ assert.equal(sel.corrections.length,0);assert(!sel.selected.some(x=>x.name==="3 november siang"||x.name==="28 november"));
+ assert(sel.issues.some(x=>x.includes("2026-12-02")));
+});
+test("EGI primary actual daily sum, ABG/IBU primary ledger only, distinct pathur RFDA; no forced benchmark",()=>{
+ const monthly={month:"2026-12",start:"2026-11-30",through:"2026-12-25",names:["EGI","ABG","IBU","SFA","RFDA","PATHUR"],issues:[],people:[
+ {key:"EGI",total:1183000,items:[],days:[]},{key:"ABG",total:10000,items:[],days:[]},{key:"IBU",total:5000,items:[],days:[]},
+ {key:"SFA",total:30000,items:[],days:[]},{key:"RFDA",total:1000,items:[],days:[]},{key:"PATHUR",total:45000,items:[],days:[]}]};
+ const ledger=a.debtReport([["egi",100000],["ilham",400000],["mamak",200000],["pathur",5000],["RFDA",9000],["Orang umum",10000]],[],monthly);
+ const report=a.staffPrimaryReport(ledger.employee,monthly);
+ const values=Object.fromEntries(report.people.map(p=>[p.key,p.primary]));
+ assert.deepEqual(values,{EGI:1183000,ABG:400000,IBU:200000,PATHUR:45000,SFA:30000,RFDA:1000});
+ assert.equal(report.total,1859000);assert.equal(report.dailyTotal,1259000);assert.equal(report.ledgerTotal,600000);
+ assert.equal(a.egiCheck(monthly,"2026-12-25").difference,0);
+ monthly.people[0].total=1100000;
+ assert.equal(a.egiCheck(monthly,"2026-12-25").difference,-83000);
+ assert.equal(a.egiCheck(monthly,"2026-12-26"),null);
+ assert.equal(a.staffPrimaryReport(ledger.employee,null).total,null);
 });

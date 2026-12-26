@@ -3,7 +3,7 @@
  * after Excel has initialized, to avoid losing drafts. */
 "use strict";
 (() => {
-  const FALLBACK_BUILD="6.4.26";
+  const FALLBACK_BUILD="6.4.27";
   function version(value){
     const m=String(value??"").match(/^\d+\.\d+\.\d+$/);
     return m?m[0].split(".").map(Number):null;

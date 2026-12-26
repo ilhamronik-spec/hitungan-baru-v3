@@ -25,7 +25,7 @@ let adminGlobalUnmaskBusy = false;
 // check even if the older markup did not include it. Failure is non-blocking.
 if(!window.hbHostedReleaseCheckInstalled){
   const releaseScript=document.createElement("script");
-  releaseScript.src="./release-check.js?v=7";
+  releaseScript.src="./release-check.js?v=8";
   document.head.appendChild(releaseScript);
 }
 loadV2();

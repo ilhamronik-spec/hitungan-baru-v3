@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hitungan Baru Aman V4</title>
-    <link rel="stylesheet" href="./taskpane.css?v=6.4.26" />
+    <link rel="stylesheet" href="./taskpane.css?v=6.4.27" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
     <script src="./restock-policy.js?v=2" defer></script>
     <script src="./rka-purchase-gate.js?v=8" defer></script>
-    <script src="./release-check.js?v=7" defer></script>
-    <script src="./taskpane.js?v=6.4.26" defer></script>
+    <script src="./release-check.js?v=8" defer></script>
+    <script src="./taskpane.js?v=6.4.27" defer></script>
     <script src="./formula-guard.js?v=6.4.21" defer></script>
     <script src="./setup-fix.js?v=6.3.3" defer></script>
     <script src="./display-transfer.js?v=6.4.13" defer></script>
@@ -22,7 +22,7 @@
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
     <script src="./purchase-entry-journal.js?v=6.4.24" defer></script>
     <script src="./restock-catalog.js?v=1" defer></script>
-    <script src="./opening-transactions.js?v=6.4.26" defer></script>
+    <script src="./opening-transactions.js?v=6.4.27" defer></script>
     <script src="./taskpane-lifecycle.js?v=6.4.24" defer></script>
   </head>
   <body>
@@ -30,7 +30,7 @@
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.26</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.27</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -90,7 +90,7 @@
         <details class="hb-admin-menu" name="hb-admin" id="hbOpeningAdmin">
           <summary>Piutang <span>Karyawan &amp; orang umum</span></summary>
           <div class="hb-admin-body">
-          <p class="security-note">Saldo dari sheet terbaru; riwayat hutang karyawan dibaca dari seluruh shift bulan ini.</p>
+          <p class="security-note">Karyawan: rekap harian per tanggal. ABG/IBU dan orang umum: saldo piutang bawah.</p>
           <button id="hbOpeningReportBtn" type="button" class="secondary-button">Muat rekap piutang</button>
           <div id="hbOpeningDebtReport" class="security-note" aria-live="polite"></div>
           </div>

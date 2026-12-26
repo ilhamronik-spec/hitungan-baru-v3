@@ -570,3 +570,7 @@ button:disabled {
 .hb-debt-monthly strong {display:block;color:#17452f;}
 .hb-debt-history {margin:5px 0 5px 8px;padding:5px 6px;border:1px solid #dce7df;border-radius:4px;background:#f7faf8;}
 #hbOpeningDebtReport .hb-debt-history summary {font-size:11.5px;}
+
+.hb-debt-check-pass,.hb-debt-check-warn {padding:7px!important;margin:5px 0;border-radius:4px;font-weight:600;}
+.hb-debt-check-pass {background:#e8f6ec;color:#176735;}
+.hb-debt-check-warn {background:#fff2df;color:#9a4c0a;}
