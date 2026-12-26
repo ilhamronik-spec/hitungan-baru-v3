@@ -618,6 +618,7 @@ function hbPjInstallCreationWrapper(){
     if(typeof displayTransferWrapped!=="undefined"&&!displayTransferWrapped)return;
     const original=createNewDaySheet;
     createNewDaySheet=async function(person,name,purchaseData){
+      if(typeof hbCatalogBusy!=="undefined"&&hbCatalogBusy)throw new Error("Pendaftaran produk masih berjalan.");
       if(hbPjCreateBusy||hbPjRecoveryBusy)throw new Error("Pembuatan shift atau verifikasi jurnal belanja masih berlangsung.");
       hbPjCreateBusy=true;
       try{

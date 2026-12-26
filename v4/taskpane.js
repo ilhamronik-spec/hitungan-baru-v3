@@ -52,6 +52,7 @@ function installWrappers(){
   if(typeof createNewDaySheet!=="function") return setSecurityStatus("Fungsi V2 tidak ditemukan.",true);
   const originalCreate=createNewDaySheet;
   createNewDaySheet=async function(person,sheetName,purchaseData){
+    if(typeof hbCatalogBusy!=="undefined"&&hbCatalogBusy)throw new Error("Pendaftaran produk masih berjalan.");
     if(shiftCreationInProgress)throw new Error("Pembuatan sheet lain masih berlangsung. Tunggu sampai selesai.");
     shiftCreationInProgress=true;
     try{

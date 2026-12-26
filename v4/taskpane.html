@@ -6,8 +6,9 @@
     <title>Hitungan Baru Aman V4</title>
     <link rel="stylesheet" href="./taskpane.css?v=6.3.10" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-    <script src="./rka-purchase-gate.js?v=6" defer></script>
-    <script src="./taskpane.js?v=6.4.14" defer></script>
+    <script src="./restock-policy.js?v=1" defer></script>
+    <script src="./rka-purchase-gate.js?v=7" defer></script>
+    <script src="./taskpane.js?v=6.4.19" defer></script>
     <script src="./formula-guard.js?v=6.4.9" defer></script>
     <script src="./setup-fix.js?v=6.3.3" defer></script>
     <script src="./display-transfer.js?v=6.4.13" defer></script>
@@ -18,14 +19,15 @@
     <script src="./deferred-pricing.js?v=5.8.0" defer></script>
     <script src="./margin-colors.js?v=6.3.3" defer></script>
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
-    <script src="./purchase-entry-journal.js?v=6.4.14" defer></script>
+    <script src="./purchase-entry-journal.js?v=6.4.19" defer></script>
+    <script src="./restock-catalog.js?v=1" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.18</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.19</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -240,6 +242,28 @@
           </details>
           <div id="productSummary" class="product-summary"></div>
           <div id="productList" class="product-list" aria-live="polite"></div>
+          <details id="hbCatalogEditor" class="security-card" style="margin-top:10px">
+            <summary><strong>Tambah Produk Baru (Admin)</strong></summary>
+            <p class="security-note">Gunakan slot kosong stok/transaksi pada sheet terbaru. Baris dan rumus tidak ditambah. Setelah produk terdaftar, masukkan pembelian awal di menu Input Belanja seperti biasa.</p>
+            <label for="hbCatalogGroup">Kategori</label>
+            <select id="hbCatalogGroup"><option value="package">Paket</option><option value="cigarette">Rokok</option></select>
+            <label for="hbCatalogSlot">Slot kosong / produk yang dihentikan</label>
+            <select id="hbCatalogSlot"></select>
+            <button id="hbCatalogReload" class="secondary-button" type="button">Muat Slot Aman</button>
+            <label for="hbCatalogName">Nama produk baru (paket: varian dalam operator slot)</label>
+            <input id="hbCatalogName" type="text" maxlength="65" autocomplete="off">
+            <label for="hbCatalogCost">Harga dasar / pcs</label>
+            <input id="hbCatalogCost" type="number" min="1" step="1">
+            <label for="hbCatalogPrice">Harga jual / pcs</label>
+            <input id="hbCatalogPrice" type="number" min="1" step="1">
+            <label for="hbCatalogTarget">Target stok (rokok 7 hari / paket 5+1)</label>
+            <input id="hbCatalogTarget" type="number" min="1" step="1">
+            <label><input id="hbCatalogConfirm" type="checkbox"> Saya memastikan stok fisik slot benar-benar kosong, produk lama berhenti memakai slot ini, dan belum ada isian belanja/transfer yang belum disimpan. Riwayat sheet lama tetap utuh.</label>
+            <label for="hbCatalogPin">PIN Admin</label>
+            <input id="hbCatalogPin" type="password" autocomplete="off">
+            <button id="hbCatalogApply" type="button">DAFTARKAN PRODUK &amp; LANJUT INPUT BELANJA</button>
+            <p id="hbCatalogStatus" class="security-note" role="status" aria-live="polite"></p>
+          </details>
           <p id="packageVariantStatus" class="security-note" role="status" aria-live="polite">Nama varian dapat diedit langsung di tiap paket saat belanja.</p>
         </section>
 
@@ -249,7 +273,19 @@
         </button>
 
         <section id="rkaPurchaseGate" class="shopping-section" aria-labelledby="rkaPurchaseTitle" hidden>
-          <h2 id="rkaPurchaseTitle">Peringatan stok paket</h2>
+          <h2 id="rkaPurchaseTitle">Belanja Paket &amp; Rokok</h2>
+          <p id="hbRestockLoading" class="security-note" role="status">Memeriksa stok terbaru...</p>
+          <button id="hbRestockReload" type="button" class="secondary-button">Muat Ulang Rekomendasi</button>
+          <details id="hbPackagePlan">
+            <summary><strong>Paket · kebutuhan 5+1 hari</strong></summary>
+            <p id="hbPackagePlanText" class="security-note" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+            <button id="hbCopyPackages" type="button" class="secondary-button">SALIN BELANJA PAKET</button>
+          </details>
+          <details id="hbCigarettePlan">
+            <summary><strong>Rokok · kebutuhan 7 hari</strong></summary>
+            <p id="hbCigarettePlanText" class="security-note" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+            <button id="hbCopyCigarettes" type="button" class="secondary-button">SALIN BELANJA ROKOK</button>
+          </details>
           <ul id="rkaPurchaseRows"></ul>
           <p id="rkaPurchaseStatus" class="security-note" role="status"></p>
           <p><a id="rkaOpenPurchase" target="_blank" rel="opener" referrerpolicy="no-referrer" hidden>Belanja di RKA</a></p>
@@ -261,7 +297,7 @@
           </details>
           <details id="rkaAdminPurchase" class="security-note">
             <summary>Izin Admin</summary>
-            <label for="rkaAdminReason">Alasan izin (opsional)</label>
+            <label for="rkaAdminReason">Alasan izin (misalnya stok agen/distributor kosong)</label>
             <input id="rkaAdminReason" type="text" placeholder="Misalnya stok agen kosong" maxlength="150">
             <label for="rkaAdminPin">PIN Admin</label>
             <input id="rkaAdminPin" type="password" autocomplete="off">
