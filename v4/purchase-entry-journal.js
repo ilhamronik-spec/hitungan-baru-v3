@@ -664,6 +664,9 @@ function hbPjInstallCreationWrapper(){
       if(typeof hbDisplayFinalizeNewShift!=="function")
         throw new Error("Sheet sudah dibuat, tetapi verifikasi transfer Display belum siap. Jangan buat sheet duplikat.");
       await hbDisplayFinalizeNewShift(name);
+      // This is the outermost successful creation path: prices, display,
+      // opening transactions and purchase records are already verified.
+      try{if(typeof window!=="undefined"&&window.hbPaneLifecycle)window.hbPaneLifecycle.afterCreated(name);}catch(_){}
       return result;
       }finally{hbPjCreateBusy=false;}
     };
