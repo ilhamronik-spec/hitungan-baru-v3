@@ -25,8 +25,9 @@
   const policy=window.HbRestockPolicy;
   const DIRECT_KEY="hitunganV4.directRestockClearanceV1";
   const HISTORY_KEY="hitunganV4.cigaretteZeroHistoryV1";
+  const SALES_KEY="hitunganV4.cigaretteDaySalesV1";
   const TARGET_KEY="hitunganV4.restockManualTargetsV1";
-  let direct={},history={},historySource="",historyAt=0,historyPending=null;
+  let direct={},history={},sales={},salesInfo={targets:{},validDays:0,last:null},historySource="",historyAt=0,historyPending=null;
   try{direct=JSON.parse(sessionStorage.getItem(DIRECT_KEY)||"{}")||{};}catch(_){}
   // The dedicated Konter Anisa add-in retains explicit dated observations locally
   // and in the workbook at successful copy. Live workbook days replace cached ones.
@@ -35,6 +36,17 @@
     try{local=JSON.parse(localStorage.getItem(HISTORY_KEY)||"{}")||{};}catch(_){}
     try{saved=getSetting(HISTORY_KEY)||{};}catch(_){}
     return {...policy.seed,...local,...saved,...history};
+  }
+  function loadSales(){
+    let local={},saved={};
+    try{local=JSON.parse(localStorage.getItem(SALES_KEY)||"{}")||{};}catch(_){}
+    try{saved=getSetting(SALES_KEY)||{};}catch(_){}
+    return {...local,...saved,...sales};
+  }
+  function todayJakarta(){
+    const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+    const get=k=>parts.find(x=>x.type===k)?.value;
+    return get("year")+"-"+get("month")+"-"+get("day");
   }
   function readTargets(){
     let local={},saved={};
@@ -121,11 +133,15 @@
     if(historyPending)return historyPending;
     if(!force&&historySource===scope(view)&&Date.now()-historyAt<300000)return;
     const work=async()=>{
-      const anchor=view.anchor,first=policy.daysBefore(anchor,30);
+      const anchor=view.anchor,first=policy.daysBefore(anchor,30),today=todayJakarta();
+      const latestClosed=anchor<today;
+      const result=loadHistory(),salesResult=loadSales();
       const days=new Map();
       for(const item of view.order){
         const date=policy.isoDate(item.name);
-        if(!date||date<first||date>=anchor)continue;
+        if(!date||date>anchor||date>=today||(date===anchor&&!latestClosed))continue;
+        // Re-read recent days; also collect older available days not yet cached.
+        if(date<first&&(date<"2026-12-01"||Object.prototype.hasOwnProperty.call(salesResult,date)))continue;
         if(!days.has(date))days.set(date,[]);
         days.get(date).push(item);
       }
@@ -134,8 +150,7 @@
         if(items.length===1)return !/(siang|malam|pagi)\s*$/i.test(items[0].name);
         return items.length===2&&items.some(x=>/siang\s*$/i.test(x.name))&&items.some(x=>/malam\s*$/i.test(x.name));
       });
-      const result=loadHistory();
-      for(const [date] of days)delete result[date]; // do not reuse old proof for an incomplete live day
+      for(const [date] of days){delete result[date];delete salesResult[date];} // never reuse data for an incomplete live day
       for(let i=0;i<complete.length;i+=8){
         const batch=complete.slice(i,i+8);
         const observed=await Excel.run(async ctx=>{
@@ -146,22 +161,27 @@
           })}));
           await ctx.sync();
           return refs.map(({date,refs})=>{
-            let zeros=null;
+            let zeros=null;const shiftRows=[];
             for(const {item,sheet,r} of refs){
               if(String(sheet.id)!==item.id||sheet.name!==item.name)throw new Error("Riwayat sheet berubah.");
-              const z=new Set(policy.zeroProof(policy.cigarettes(r.values)));
+              const rows=policy.cigarettes(r.values);shiftRows.push(rows);
+              const z=new Set(policy.zeroProof(rows));
               zeros=zeros===null?z:new Set([...zeros].filter(k=>z.has(k)));
             }
-            return [date,[...(zeros||[])]];
+            return [date,[...(zeros||[])],policy.saleDay(shiftRows)];
           });
         });
-        for(const [date,keys] of observed)result[date]=keys;
+        for(const [date,keys,daySales] of observed){
+          result[date]=keys;if(date>="2026-12-01")salesResult[date]=daySales;
+        }
       }
       history=Object.fromEntries(Object.entries(result).filter(([date,keys])=>date>=first&&date<anchor&&Array.isArray(keys)));
+      sales=Object.fromEntries(Object.entries(salesResult).filter(([date,rows])=>date>="2026-12-01"&&date<=anchor&&date<today&&rows&&typeof rows==="object"));
+      salesInfo=policy.salesTargets(sales);
       historySource=scope(view);historyAt=Date.now();
-      try{localStorage.setItem(HISTORY_KEY,JSON.stringify(history));}catch(_){}
+      try{localStorage.setItem(HISTORY_KEY,JSON.stringify(history));localStorage.setItem(SALES_KEY,JSON.stringify(sales));}catch(_){}
     };
-    historyPending=work().catch(()=>{history={};historySource="";historyAt=0;}).finally(()=>{historyPending=null;});
+    historyPending=work().catch(()=>{history={};salesInfo={targets:{},validDays:0,last:null};historySource="";historyAt=0;}).finally(()=>{historyPending=null;});
     return historyPending;
   }
   function plans(view){
@@ -170,7 +190,7 @@
     const proof=historySource===scope(view)?history:{};
     return {
       package:policy.plan("package",view.packetRows,mandatory(view),{},view.anchor,known),
-      cigarette:policy.plan("cigarette",view.cigRows,cigaretteMandatory(view),proof,view.anchor,known)
+      cigarette:policy.plan("cigarette",view.cigRows,cigaretteMandatory(view),proof,view.anchor,known,historySource===scope(view)?salesInfo.targets:{})
     };
   }
   function showPlan(group,p,forced){
@@ -185,6 +205,12 @@
     if(p.unknown.length)lines.push("Perlu pemeriksaan/target manual: "+p.unknown.map(x=>x.name+" ("+x.reason+")").join("; "));
     const grant=snapshot&&directGrant(group,snapshot);
     if(grant)lines.push(grant.readyAt>Date.now()?"Salinan berhasil — tunggu "+Math.ceil((grant.readyAt-Date.now())/1000)+" detik.":"Salinan sudah tercatat untuk shift ini.");
+    if(!pkg){
+      const info=historySource===scope(snapshot||{})?salesInfo:null;
+      lines.unshift(historyPending?"Menghitung penjualan otomatis…":info?.validDays?
+        "Otomatis · acuan Agustus–November + "+info.validDays+" hari penjualan terbaru (s.d. "+info.last+").":
+        "Acuan historis s.d. 3 Desember; penjualan terbaru belum tervalidasi.");
+    }
     target.textContent=lines.join("\n");
     copy.disabled=actionBusy||isBusy()||Boolean(historyPending)||!p.items.length||!p.complete||el("newDayForm").classList.contains("security-disabled");
   }
@@ -230,7 +256,7 @@
       // Only persist independently validated historical proofs; failure of optional
       // persistence cannot turn a successful clipboard into a lost shift.
       if(historySource===scope(latest)&&Object.keys(history).length){
-        try{setSetting(HISTORY_KEY,history);await saveSettings();}catch(_){}
+        try{setSetting(HISTORY_KEY,history);if(Object.keys(sales).length)setSetting(SALES_KEY,sales);await saveSettings();}catch(_){}
       }
       setTimeout(render,Math.max(0,copiedAt+COPY_WAIT_MS-Date.now()));
     }finally{actionBusy=false;render();}

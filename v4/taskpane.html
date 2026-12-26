@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hitungan Baru Aman V4</title>
-    <link rel="stylesheet" href="./taskpane.css?v=6.4.23" />
+    <link rel="stylesheet" href="./taskpane.css?v=6.4.25" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-    <script src="./restock-policy.js?v=1" defer></script>
-    <script src="./rka-purchase-gate.js?v=7" defer></script>
-    <script src="./release-check.js?v=5" defer></script>
-    <script src="./taskpane.js?v=6.4.24" defer></script>
+    <script src="./restock-policy.js?v=2" defer></script>
+    <script src="./rka-purchase-gate.js?v=8" defer></script>
+    <script src="./release-check.js?v=6" defer></script>
+    <script src="./taskpane.js?v=6.4.25" defer></script>
     <script src="./formula-guard.js?v=6.4.21" defer></script>
     <script src="./setup-fix.js?v=6.3.3" defer></script>
     <script src="./display-transfer.js?v=6.4.13" defer></script>
@@ -22,7 +22,6 @@
     <script src="./purchase-correction-unified.js?v=6.4.7" defer></script>
     <script src="./purchase-entry-journal.js?v=6.4.24" defer></script>
     <script src="./restock-catalog.js?v=1" defer></script>
-    <script src="./restock-sales-export.js?v=1" defer></script>
     <script src="./opening-transactions.js?v=6.4.23" defer></script>
     <script src="./taskpane-lifecycle.js?v=6.4.24" defer></script>
   </head>
@@ -31,7 +30,7 @@
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.24</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.25</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -84,34 +83,31 @@
       </section>
 
       <section id="adminWorkspace" hidden>
-        <button id="adminLogoutBtn" type="button" class="secondary-button">Keluar dari Menu Admin</button>
-        <details class="security-card" id="hbOpeningAdmin">
-          <summary style="font-weight:700;cursor:pointer">Rekap Piutang &amp; Anggaran</summary>
-          <p class="security-note">Piutang dihitung hanya dari tabel A278:B427 sheet terbaru. Nama identik digabung tanpa membedakan huruf besar/kecil.</p>
-          <button id="hbOpeningReportBtn" type="button" class="secondary-button">LIHAT TOTAL &amp; RINCIAN PIUTANG</button>
+        <div class="hb-admin-heading">
+          <h2>Menu Admin</h2>
+          <button id="adminLogoutBtn" type="button" class="secondary-button">Keluar</button>
+        </div>
+        <details class="hb-admin-menu" name="hb-admin" id="hbOpeningAdmin">
+          <summary>Piutang <span>Total &amp; rincian per orang</span></summary>
+          <div class="hb-admin-body">
+          <p class="security-note">Sumber: piutang sheet terbaru. Nama identik digabung tanpa membedakan huruf besar/kecil.</p>
+          <button id="hbOpeningReportBtn" type="button" class="secondary-button">Muat rekap piutang</button>
           <div id="hbOpeningDebtReport" class="security-note" aria-live="polite"></div>
-          <h3>Kelola pagu operasional</h3>
+          </div>
+        </details>
+        <details class="hb-admin-menu" name="hb-admin" id="hbBudgetAdmin">
+          <summary>Anggaran operasional <span>Pagu bulanan per kategori</span></summary>
+          <div class="hb-admin-body">
           <label for="hbOpeningBudgetMonth">Bulan anggaran</label>
           <input id="hbOpeningBudgetMonth" type="month">
           <button id="hbOpeningBudgetLoad" type="button" class="secondary-button">Muat pagu</button>
           <div id="hbOpeningBudgetEdit"></div>
           <button id="hbOpeningBudgetSave" type="button" class="secondary-button">Simpan pagu bulan ini</button>
-          <button id="hbOpeningRecoverBtn" type="button" class="secondary-button">PERIKSA / PULIHKAN TRANSAKSI PEMBUKAAN</button>
-          <p id="hbOpeningAdminStatus" class="security-note" role="status"></p>
+          </div>
         </details>
-
-
-        <section class="security-card" aria-labelledby="hbSalesTitle">
-          <h2 id="hbSalesTitle">Rekap Penjualan Rokok · 1–25 Desember 2026</h2>
-          <p class="security-note">Baca kolom H seluruh shift Desember, tanpa mengubah sel, rumus, stok, atau proteksi.</p>
-          <button id="hbSalesRead" type="button">BACA DATA PENJUALAN</button>
-          <p id="hbSalesStatus" class="security-note" role="status" aria-live="polite">Siap membaca kolom H setiap sheet.</p>
-          <p id="hbSalesSummary" class="security-note" style="white-space:pre-line"></p>
-          <textarea id="hbSalesData" rows="4" readonly hidden aria-label="Rekap penjualan untuk disalin" style="width:100%;overflow-wrap:anywhere"></textarea>
-          <button id="hbSalesCopy" type="button" class="secondary-button" disabled>SALIN REKAP KE CHAT</button>
-        </section>
-        <details id="adminSecurity" class="security-card" open hidden>
-        <summary>Proteksi Workbook dan Koreksi</summary>
+        <details id="adminSecurity" name="hb-admin" class="hb-admin-menu" hidden>
+        <summary>Proteksi &amp; pemulihan <span>Kunci sheet, struktur, koreksi transaksi</span></summary>
+        <div class="hb-admin-body">
         <input id="adminPin" type="hidden" autocomplete="off" />
         <div class="admin-global-actions">
           <button id="adminUnlockAllSheetsBtn" type="button" class="secondary-button admin-unlock-all">BUKA SEMUA SHEET</button>
@@ -132,12 +128,17 @@
           <div id="minusPreviewContent"></div>
           <button id="adminHideMinusBtn" type="button" class="secondary-button">Tutup Nilai Mines</button>
         </section>
+        <details class="security-card">
+          <summary>Pemulihan transaksi pembukaan</summary>
+          <button id="hbOpeningRecoverBtn" type="button" class="secondary-button">Periksa / pulihkan transaksi</button>
+        </details>
+        </div>
       </details>
 
-
+      <details class="hb-admin-menu" name="hb-admin" id="hbPriceAdmin">
+        <summary>Harga jual <span>Atur harga untuk shift berikutnya</span></summary>
       <section id="sellingPriceAdmin" class="security-card">
-        <h2>Kelola Harga Jual — Berlaku Shift Berikutnya</h2>
-        <p class="security-note">Harga yang dijadwalkan akan berlaku pada SHEET BARU BERIKUTNYA, meskipun sheet sumber yang dibuka berbeda. Harga pada sheet lama tidak berubah. Paket: harga jual kolom C. Rokok: harga jual kolom B. Daftar tetap mengikuti nama dan baris Menu Belanja.</p>
+        <p class="security-note">Harga baru berlaku otomatis pada shift berikutnya; sheet lama tidak berubah.</p>
         <label for="sellingSourceSheet">Sheet sumber</label>
         <select id="sellingSourceSheet"></select>
         <label for="sellingCategory">Kategori</label>
@@ -172,10 +173,13 @@
         <p id="sellingPriceBuild" class="security-note selling-price-build" aria-live="polite">FORMAT NAMA LENGKAP · v5.7.0 — memuat daftar...</p>
         <div id="sellingPriceRows" class="product-list" aria-label="Daftar harga lengkap per operator"></div>
       </section>
+      </details>
 
+      <details class="hb-admin-menu" name="hb-admin" id="hbAppearanceAdmin">
+        <summary>Warna margin &amp; angka mines <span>Periksa dan pulihkan format</span></summary>
       <section class="security-card" id="marginColorsPanel" aria-label="Warna margin barang">
-        <h2>Warna Margin Paket dan Rokok</h2>
-        <p class="security-note">Otomatis memberi warna pada nama barang kolom A. Paket: margin C − B. Rokok: langsung dari margin kolom E. Berlaku pula untuk sheet lama.</p>
+        <h2>Warna margin</h2>
+        <p class="security-note">Warna mengikuti margin pada sheet masing-masing.</p>
         <div class="margin-legend">
           <span><i style="background:#111111"></i>Minus</span>
           <span><i style="background:#EF4444"></i>Di bawah Rp500</span>
@@ -188,11 +192,12 @@
         <button id="marginColorRefreshBtn" class="secondary-button" type="button">PERIKSA ULANG WARNA SEMUA SHEET</button>
       </section>
       <section class="security-card" aria-label="Pengaman angka mines">
-        <div class="security-title">Penutup Angka Mines — Tetap Terbaca SmartSDM</div>
+        <div class="security-title">Penutup angka mines</div>
         <p id="minesMaskStatus" class="security-note" aria-live="polite">Pemeriksaan D275, D276, G275, J274 belum dimulai...</p>
         <button id="repairMinusMasksBtn" class="secondary-button" type="button">PULIHKAN FORMAT ANGKA MINES (TETAP HITAM)</button>
       </section>
-
+      </details>
+      <p id="hbOpeningAdminStatus" class="security-note hb-admin-feedback" role="status"></p>
       </section>
       <section id="employeeWorkspace" hidden>
         <button id="employeeBackBtn" type="button" class="secondary-button">Kembali ke Pilihan Menu</button>

@@ -106,3 +106,38 @@ test("katalog admin: hanya A:C, proteksi kembali, target disimpan, PIN salah tid
  await fill("correct","Varian Baru");assert.deepEqual(JSON.parse(JSON.stringify(values)),[["Varian Baru",9000,11000]]);assert.equal(settings.get("target")["package:AXIS/VARIANBARU"],7);assert(locked);
  saveFail=true;await fill("correct","Varian Lain");assert.deepEqual(JSON.parse(JSON.stringify(values)),[["Varian Baru",9000,11000]]);assert.equal(settings.get("target")["package:AXIS/VARIANLAIN"],undefined);assert(locked);
 });
+
+test("sales demand uses exact August–November totals plus completed live dates, without double-counting December",()=>{
+ const slava=cigRow("Slava");slava[7]=308;
+ const d=P.saleDay([P.cigarettes([slava])]);
+ assert.equal(d.slava,308);
+ const live={};
+ for(let i=1;i<=25;i++)live["2026-12-"+String(i).padStart(2,"0")]={slava:i===1?308:0,hasta:i===1?212:0};
+ live["2026-11-30"]={slava:10000};
+ const info=P.salesTargets(live);
+ assert.equal(info.validDays,25);assert.equal(info.last,"2026-12-25");
+ assert.equal(info.targets.slava,Math.ceil((1220+308)*7/147));
+ assert.equal(info.targets.hasta,Math.ceil((973+212)*7/147));
+ const rows=P.cigarettes([cigRow("Slava",5,8),cigRow("Hasta",0,10)]);
+ const plan=P.plan("cigarette",rows,P.cigRequired(rows),{},"2026-12-25",{},info.targets);
+ assert.equal(plan.items.find(x=>x.key==="slava").need,73);
+ assert.equal(plan.items.find(x=>x.key==="slava").qty,60);
+ assert.equal(P.target("cigarette","slava",{"cigarette:slava":40},info.targets),40);
+});
+test("sales aggregation rejects missing, negative and duplicate product entries across paired shifts",()=>{
+ const row=(n,q)=>{const r=cigRow(n);r[7]=q;return r;};
+ const a=P.cigarettes([row("Slava",8),row("Hasta",0),row("Marlong",4),row("Novem",2),row("Novem",1)]);
+ const b=P.cigarettes([row("Slava",10),row("Hasta",0),row("Marlong",-1)]);
+ assert.deepEqual(P.saleDay([a,b]),{slava:18,hasta:0});
+ assert.deepEqual(P.salesTargets({}).targets,{});
+});
+test("admin index keeps existing controls, hides all panels initially, removes sales diagnostic",()=>{
+ const html=script("taskpane.html"),admin=html.split('<section id="adminWorkspace"')[1].split('<section id="employeeWorkspace"')[0];
+ assert.equal((admin.match(/name="hb-admin"/g)||[]).length,5);
+ assert(!/\bopen(?:\s|>)/.test(admin));
+ for(const id of ["hbOpeningReportBtn","hbOpeningBudgetSave","hbOpeningRecoverBtn","adminUnlockAllSheetsBtn","adminLockAllSheetsBtn","sellingPriceRows","marginColorRefreshBtn","repairMinusMasksBtn"]){
+   assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1);
+   assert(admin.includes('id="'+id+'"'));
+ }
+ assert(!html.includes("hbSalesRead"));assert(!html.includes("restock-sales-export.js"));
+});

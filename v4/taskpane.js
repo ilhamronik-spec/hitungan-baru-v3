@@ -25,7 +25,7 @@ let adminGlobalUnmaskBusy = false;
 // check even if the older markup did not include it. Failure is non-blocking.
 if(!window.hbHostedReleaseCheckInstalled){
   const releaseScript=document.createElement("script");
-  releaseScript.src="./release-check.js?v=5";
+  releaseScript.src="./release-check.js?v=6";
   document.head.appendChild(releaseScript);
 }
 loadV2();
@@ -533,6 +533,9 @@ function showRoleMenu(role){
     if(typeof hideMinusPanel==="function")hideMinusPanel();
     if(typeof sellingEditorRows!=="undefined")sellingEditorRows=[];
     const list=by("sellingPriceRows");if(list)list.replaceChildren();
+    const debt=by("hbOpeningDebtReport");if(debt)debt.replaceChildren();
+    const reportStatus=by("hbOpeningAdminStatus");if(reportStatus)reportStatus.textContent="";
+    admin.querySelectorAll("details.hb-admin-menu").forEach(d=>{d.open=false;});
   }
 }
 function setupRoleMenus(){
@@ -543,6 +546,12 @@ function setupRoleMenus(){
   by("adminGateBackBtn").addEventListener("click",()=>showRoleMenu("home"));
   by("adminGateLoginBtn").addEventListener("click",unlockAdminMenu);
   by("adminGatePin").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();unlockAdminMenu();}});
+  const admin=by("adminWorkspace");
+  // Fallback for older Office webviews without native details[name] grouping.
+  const groups=Array.from(admin.querySelectorAll("details.hb-admin-menu"));
+  groups.forEach(d=>d.addEventListener("toggle",()=>{
+    if(d.open)groups.forEach(other=>{if(other!==d)other.open=false;});
+  }));
   showRoleMenu("home");
 }
 async function unlockAdminMenu(){
@@ -554,7 +563,9 @@ async function unlockAdminMenu(){
     adminSessionAuthenticated=true;
     by("adminGate").hidden=true;
     by("adminWorkspace").hidden=false;
-    by("adminSecurity").open=true;
+    // Start with a compact index. Open only the chosen admin group.
+    by("adminWorkspace").querySelectorAll("details.hb-admin-menu").forEach(d=>{d.open=false;});
+    by("adminWorkspace").scrollIntoView({block:"start",behavior:"auto"});
     status.textContent="";
     if(typeof loadSellingPriceSheets==="function")await loadSellingPriceSheets();
   }catch(e){

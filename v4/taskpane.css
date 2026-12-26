@@ -514,3 +514,36 @@ button:disabled {
   border-radius: 5px; font-size: 12px; color: #53616a; overflow-wrap: anywhere;
 }
 .hb-debt-selected.is-selected { background: #e7f4ee; border: 1px solid #278169; color: #173d35; }
+
+/* V6.4.25: accordion index, no diagnostic export or permanently open admin forms. */
+#adminWorkspace {display:grid;gap:8px;min-width:0;scroll-margin-top:8px;}
+.hb-admin-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 4px;}
+.hb-admin-heading h2 {font-size:17px;color:#183c2b;}
+.hb-admin-heading button {width:auto;min-height:34px;margin:0;padding:6px 12px;font-size:12px;}
+.hb-admin-menu {min-width:0;border:1px solid #d4e0d9;border-radius:8px;background:#fff;overflow:hidden;}
+.hb-admin-menu > summary {list-style:none;display:flex;flex-direction:column;position:relative;gap:3px;padding:13px 38px 13px 13px;cursor:pointer;font-size:14px;font-weight:700;color:#17452f;}
+.hb-admin-menu > summary::-webkit-details-marker {display:none;}
+.hb-admin-menu > summary::after {content:"+";position:absolute;right:14px;top:50%;transform:translateY(-50%);font-size:21px;font-weight:400;color:#107c41;}
+.hb-admin-menu[open] > summary::after {content:"−";}
+.hb-admin-menu > summary span {font-size:11.5px;line-height:1.4;font-weight:400;color:#607269;}
+.hb-admin-menu > summary:hover,.hb-admin-menu[open] > summary {background:#eff7f2;}
+.hb-admin-menu[open] > summary {border-bottom:1px solid #d4e0d9;}
+.hb-admin-body {padding:11px;min-width:0;}
+.hb-admin-body > button {width:100%;margin-top:7px;}
+.hb-admin-menu > .security-card {margin:0;border:0;border-radius:0;background:#fff;padding:11px;}
+.hb-admin-menu > .security-card + .security-card {border-top:1px solid #e0e8e3;}
+.hb-admin-menu .security-card {min-width:0;}
+#hbOpeningDebtReport:empty,.hb-admin-feedback:empty {display:none;}
+#hbOpeningDebtReport {max-height:360px;overflow:auto;overflow-wrap:anywhere;}
+#hbOpeningDebtReport h3 {margin:9px 0;color:#17452f;font-size:15px;}
+#hbOpeningDebtReport > details {border-top:1px solid #e1e7e3;padding:8px 0;}
+#hbOpeningDebtReport summary {cursor:pointer;font-weight:600;line-height:1.45;color:#263b30;}
+#hbOpeningDebtReport details p {padding:4px 0 4px 12px;}
+#hbOpeningBudgetEdit {display:grid;gap:5px;}
+#hbOpeningBudgetEdit label {display:block;}
+#hbOpeningBudgetEdit input {margin-top:4px;}
+#adminSecurity .admin-grid {grid-template-columns:repeat(2,minmax(0,1fr));}
+#adminSecurity .admin-grid button {min-width:0;padding:7px 5px;line-height:1.3;font-size:12px;white-space:normal;}
+.hb-admin-feedback {padding:8px 10px;margin:0;background:#f2f7f4;border:1px solid #d4e0d9;border-radius:6px;}
+@media(max-width:280px){#adminSecurity .admin-grid{grid-template-columns:1fr;}}
+.pane {max-width:none;padding:16px 14px 22px;}
