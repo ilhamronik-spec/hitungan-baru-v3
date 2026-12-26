@@ -11,7 +11,7 @@
  * source sheet. A damaged source sheet cannot silently rewrite the standard.
  */
 
-const HB_FORMULA_GUARD_BUILD="6.4.7";
+const HB_FORMULA_GUARD_BUILD="6.4.21";
 const HB_FORMULA_GUARD_JOURNAL_KEY="hitunganV4.formulaGuardColorJournalV1";
 const HB_CORRECTION_ACCESS_KEY="hitunganV4.anomalyCorrectionAccessV1";
 const HB_FORMULA_GUARD_BLACK="#000000";
@@ -28,6 +28,14 @@ const HB_ROKOK_L_CHECK_COUNT=HB_ROKOK_L_LAST-HB_ROKOK_L_FIRST+1;
 function hbRokokLIsAllowed(value){
   return typeof value==="number"&&Number.isSafeInteger(value)&&
     value>=0&&value%10===0;
+}
+// Quantity sold is calculated: Paket F = D - E; Rokok H = F - G.
+// Do not overwrite a sale formula or change the opening stock automatically.
+function hbNegativeSoldIssue(category,row,actual){
+  if(typeof actual!=="number"||!Number.isFinite(actual)||actual>=0)return null;
+  const paket=category==="PAKET";
+  return {category,row,actual,address:(paket?"F":"H")+row,
+    correction:(paket?"E":"G")+row};
 }
 function hbRokokLReadable(value){
   if(value===null||value===undefined||value==="")return "(kosong)";
@@ -170,6 +178,7 @@ function hbCorrectionTargets(issues){
           targets.add("B"+row); // Rokok: selling price; E is calculated
       }
     }
+    if(issue.soldIssue)targets.add(issue.soldIssue.correction);
     if(issue.kind==="L_MULTIPLE_10" ||
        Object.prototype.hasOwnProperty.call(issue,"stock10Error")){
       const row=Number(String(issue.address||"").replace(/^L/,""));
@@ -301,6 +310,13 @@ function hbRenderFormulaCorrectionList(result){
 }
 
 function hbFormulaIssueDetail(issue){
+  if(issue.soldIssue){
+    const {soldIssue,...rest}=issue;
+    const detail=soldIssue.address+" — JUMLAH TERJUAL "+soldIssue.category+
+      " MINUS ("+soldIssue.actual+"). Periksa stok akhir "+soldIssue.correction+
+      "; jangan mengganti rumus terjual.";
+    return issue.kind==="NEGATIVE_SOLD"?detail:hbFormulaIssueDetail(rest)+"; "+detail;
+  }
   if(issue.kind==="NEGATIVE_MARGIN")return hbMarginIssueText(issue.marginIssue);
   if(issue.marginIssue){
     const {marginIssue,...rest}=issue;
@@ -310,7 +326,7 @@ function hbFormulaIssueDetail(issue){
     return issue.address+" — NILAI "+hbRokokLReadable(issue.actual)+
       " BUKAN KELIPATAN 10 NONNEGATIF (harus 0, 10, 20, 30, 40, 50, dst).";
   }
-  if(issue.stock10Error){
+  if(Object.prototype.hasOwnProperty.call(issue,"stock10Error")){
     const {stock10Error,...formulaIssue}=issue;
     return hbFormulaIssueDetail(formulaIssue)+
       "; NILAI "+hbRokokLReadable(stock10Error)+
@@ -331,13 +347,13 @@ function hbFormulaGuardError(issues,sheetName){
   const details=issues.slice(0,45).map(hbFormulaIssueDetail);
   const remainder=issues.length-details.length;
   const prefix='PEMBUATAN SHEET DIBLOKIR — '+issues.length+
-    ' anomali rumus, stok Rokok, atau margin minus Paket/Rokok pada sheet terbaru "'+
+    ' anomali rumus, stok Rokok, jumlah terjual minus, atau margin minus Paket/Rokok pada sheet terbaru "'+
     (sheetName||"aktif")+'".';
   return prefix+"\nLOKASI KESALAHAN:\n"+details.join("\n")+
     (remainder?"\nALAMAT TAMBAHAN ("+remainder+"): "+
       issues.slice(details.length).map(x=>x.address).join(", "):"")+
     "\nSel bermasalah ditandai FILL HITAM dan FONT MERAH."+
-    "\nPerbaiki rumus, selisih stok, atau harga yang menyebabkan margin minus pada SHEET TERBARU."+
+    "\nPerbaiki rumus, selisih stok, jumlah terjual minus, atau harga yang menyebabkan margin minus pada SHEET TERBARU."+
     "\nPenanda hitam-merah dan warna hitam margin akan hilang ketika anomali sudah benar."+
     "\nKOREKSI KARYAWAN: hanya "+(hbCorrectionTargets(issues).join(", ")||"tidak ada sel yang aman untuk dibuka")+
     " yang boleh diedit. Nama barang hitam tidak otomatis boleh diedit."+
@@ -368,12 +384,12 @@ function hbFormulaSummaryText(result,formatFailure){
     "Sheet terbaru: "+result.sheetName,
     "Diperiksa: "+result.checked+" posisi rumus + "+(result.stockCheckCount||0)+
       " nilai L178:L238 + "+(result.marginCheckCount||0)+
-      " baris margin Paket/Rokok | Anomali: "+issues.length,
+      " baris margin + "+(result.soldCheckCount||0)+" nilai terjual Paket/Rokok | Anomali: "+issues.length,
     "Acuan tetap: 17 oktober",
     "Waktu: "+new Date().toLocaleString("id-ID")
   ];
   if(issues.length){
-    lines.push("KEPUTUSAN: DIBLOKIR sampai rumus, kelipatan 10, dan margin Paket/Rokok tidak minus.");
+    lines.push("KEPUTUSAN: DIBLOKIR sampai rumus, kelipatan 10, jumlah terjual, dan margin Paket/Rokok tidak minus.");
     const corrections=hbCorrectionTargets(issues);
     lines.push("SEL KOREKSI KARYAWAN (tanpa PIN): "+(corrections.join(", ")||"tidak ada; perlu Admin"));
     lines.push("Hanya sel itu yang dikecualikan dari Full Lock. Setelah lolos, otomatis terkunci kembali.");
@@ -386,7 +402,7 @@ function hbFormulaSummaryText(result,formatFailure){
     lines.push("Penanda: fill HITAM + font MERAH di sel anomali."+
       (confidential?" "+confidential+" sel mines rahasia hanya ditampilkan merah saat Admin membuka semua sheet.":""));
   }else{
-    lines.push("KEPUTUSAN: Rumus sesuai pola, L178:L238 kelipatan 10, tidak ada Paket/Rokok bermargin minus. Sheet baru boleh dibuat.");
+    lines.push("KEPUTUSAN: Rumus sesuai pola, L178:L238 kelipatan 10, tidak ada jumlah terjual atau margin Paket/Rokok minus. Sheet baru boleh dibuat (jika pengaman lain lolos).");
   }
   if(formatFailure)
     lines.push("PERHATIAN: pengaturan warna belum berhasil/terverifikasi: "+
@@ -439,6 +455,8 @@ async function hbScanLatestSheetFormulas(){
     });
     const rokokL=sh.getRange("L178:L238");
     rokokL.load("values");
+    const soldPaket=sh.getRange("F6:F75"),soldRokok=sh.getRange("H178:H238");
+    soldPaket.load("values");soldRokok.load("values");
     // Match the negative-margin/black-name coloring rules exactly.
     const packetMargins=sh.getRange("A6:C75");
     packetMargins.load("values");
@@ -485,6 +503,22 @@ async function hbScanLatestSheetFormulas(){
       if(existing)existing.stock10Error=actual;
       else issues.push({address,kind:"L_MULTIPLE_10",actual});
     }
+    for(const [category,first,count,range] of [
+      ["PAKET",6,70,soldPaket],["ROKOK",178,61,soldRokok]
+    ]){
+      const values=range.values;
+      if(!Array.isArray(values)||values.length!==count)
+        throw new Error("Pemeriksaan jumlah terjual "+category+" belum lengkap. Buat Sheet Baru DIBLOKIR.");
+      for(let i=0;i<count;i++){
+        if(!Array.isArray(values[i])||values[i].length!==1)
+          throw new Error("Jumlah terjual "+category+" baris "+(first+i)+" tidak terbaca.");
+        const info=hbNegativeSoldIssue(category,first+i,values[i][0]);
+        if(!info)continue;
+        const existing=issues.find(x=>x.address===info.address);
+        if(existing)existing.soldIssue=info;
+        else issues.push({address:info.address,kind:"NEGATIVE_SOLD",soldIssue:info});
+      }
+    }
     const packet=packetMargins.values,cigarettes=cigaretteMargins.values;
     if(!Array.isArray(packet)||packet.length!==70||
        !Array.isArray(cigarettes)||cigarettes.length!==61)
@@ -514,7 +548,7 @@ async function hbScanLatestSheetFormulas(){
     }
     return {sheetId:sh.id,sheetName:sh.name,issues,
       checked:HB_FORMULA_REFERENCE.size,stockCheckCount:HB_ROKOK_L_CHECK_COUNT,
-      marginCheckCount:131};
+      marginCheckCount:131,soldCheckCount:131};
   });
 }
 
@@ -893,28 +927,68 @@ let hbFormulaRunning=null;
 let hbFormulaAuditBusy=false;
 let hbFormulaWatchedSheetId=null;
 let hbFormulaChangeTimer=null;
-// Worksheet.onChanged is supported by ExcelApi 1.7 (the current manifest).
-// Recheck only after a committed edit; no recurring per-minute workbook writes.
+let hbFormulaTimerIsPoll=false;
+let hbFormulaLastSignature=null;
+let hbFormulaLastVerified=false;
+// One coalesced scheduler. A committed correction must NEVER be discarded
+// merely because Excel is busy at the end of the debounce window.
+function hbFormulaMaintenanceBusy(){
+  return Boolean(hbFormulaRunning||
+    (typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
+    (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
+    (typeof adminGlobalUnmaskBusy!=="undefined"&&adminGlobalUnmaskBusy)||
+    (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
+    (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)||
+    (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
+    (typeof hbPjCreateBusy!=="undefined"&&hbPjCreateBusy)||
+    (typeof hbPjRecoveryBusy!=="undefined"&&hbPjRecoveryBusy)||
+    (typeof hbDisplayRecoveryBusy!=="undefined"&&hbDisplayRecoveryBusy)||
+    (typeof hbCatalogBusy!=="undefined"&&hbCatalogBusy)||
+    (typeof hbUcBusy==="function"&&hbUcBusy()));
+}
+function hbRequestFormulaAudit(delay=2400,poll=false){
+  // Polling never postpones a queued committed edit.
+  if(hbFormulaChangeTimer&&poll&&!hbFormulaTimerIsPoll)return;
+  if(hbFormulaChangeTimer)clearTimeout(hbFormulaChangeTimer);
+  hbFormulaTimerIsPoll=poll;
+  hbFormulaChangeTimer=setTimeout(()=>{
+    hbFormulaChangeTimer=null;
+    hbRunPassiveFormulaAudit(poll);
+  },delay);
+}
+async function hbRunPassiveFormulaAudit(poll){
+  try{
+    if(typeof getSetting!=="function"||getSetting("hitunganV4.enabled")!==true){
+      hbRequestFormulaAudit(10000,true);return;
+    }
+    if(hbFormulaMaintenanceBusy()){
+      hbRequestFormulaAudit(3000,poll);return;
+    }
+    if(hbFormulaLastSignature===null&&typeof document!=="undefined"){
+      const el=document.getElementById("formulaAuditSummary");
+      if(el)el.textContent="Pemeriksaan Rumus — membaca sheet terbaru dan memeriksa warna anomali...";
+    }
+    await hbVerifySourceFormulas(false,{skipUnchanged:poll});
+  }catch(e){
+    hbRenderFormulaAuditUnavailable(e);
+    hbFormulaLastVerified=false;
+    hbRequestFormulaAudit(10000,true);return;
+  }
+  // Read-only fallback for coauthor edits/missed Office events. Unchanged
+  // validated results do not repaint or reapply locks every 30 seconds.
+  hbRequestFormulaAudit(30000,true);
+}
+// Worksheet.onChanged is supported by ExcelApi 1.7. Register once per latest
+// sheet; the fallback also covers hosts where event registration fails.
 async function hbWatchLatestFormulaCorrections(id){
   if(hbFormulaWatchedSheetId===String(id))return;
   const nextId=String(id);
   await Excel.run(async ctx=>{
     const sh=ctx.workbook.worksheets.getItem(nextId);
     if(!sh.onChanged||typeof sh.onChanged.add!=="function")return;
-    sh.onChanged.add(event=>{
+    sh.onChanged.add(()=>{
       if(hbFormulaWatchedSheetId!==nextId)return;
-      if(hbFormulaChangeTimer)clearTimeout(hbFormulaChangeTimer);
-      hbFormulaChangeTimer=setTimeout(()=>{
-        hbFormulaChangeTimer=null;
-        const busy=
-          (typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
-          (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
-          (typeof adminGlobalUnmaskBusy!=="undefined"&&adminGlobalUnmaskBusy)||
-          (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
-          (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy);
-        if(busy)return;
-        hbVerifySourceFormulas(false).catch(e=>hbRenderFormulaAuditUnavailable(e));
-      },2400);
+      hbRequestFormulaAudit(2400,false);
     });
     await ctx.sync();
     hbFormulaWatchedSheetId=nextId;
@@ -930,7 +1004,7 @@ function hbClearStaleFormulaBlockMessage(){
   if(form&&/PEMBUATAN SHEET DIBLOKIR/.test(form.textContent||""))
     form.textContent="Anomali sudah diperbaiki; pemeriksaan rumus dan stok sekarang lolos.";
 }
-async function hbVerifySourceFormulas(blockCreation=false){
+async function hbVerifySourceFormulas(blockCreation=false,{skipUnchanged=false,forceSweep=false}={}){
   while(hbFormulaRunning){
     try{await hbFormulaRunning;}catch(_){
       // A preceding blocked preflight does not prevent a fresh rescan
@@ -940,8 +1014,13 @@ async function hbVerifySourceFormulas(blockCreation=false){
   hbFormulaAuditBusy=true;
   const run=(async()=>{
     const result=await hbScanLatestSheetFormulas();
+    const signature=JSON.stringify([result.sheetId,result.issues]);
     // Event subscription is best-effort and must never block preflight.
     try{await hbWatchLatestFormulaCorrections(result.sheetId);}catch(_){}
+    if(!blockCreation&&skipUnchanged&&hbFormulaLastVerified&&signature===hbFormulaLastSignature)
+      return result;
+    hbFormulaLastVerified=false;
+    if(forceSweep)HB_FORMULA_VISUAL_SWEPT.delete(result.sheetId);
     let formatFailure=null,markerCleanupFailure=null;
     try{await hbPaintFormulaIssues(result);}
     catch(e){markerCleanupFailure=e;formatFailure=e;}
@@ -967,6 +1046,8 @@ async function hbVerifySourceFormulas(blockCreation=false){
       :formatFailure;
     // Keep this visible regardless of later workbook-protection status messages.
     hbRenderFormulaSummary(result,warning);
+    hbFormulaLastSignature=signature;
+    hbFormulaLastVerified=!warning;
     if(result.issues.length){
       const msg=hbFormulaGuardError(result.issues,result.sheetName);
       const notice=msg+(warning?
@@ -1175,8 +1256,8 @@ Office.onReady(info=>{
     }
     recheck.disabled=true;
     try{
-      const result=await hbVerifySourceFormulas(false);
-      if(typeof setSecurityStatus==="function"&&!result.issues.length)
+      const result=await hbVerifySourceFormulas(false,{forceSweep:true});
+      if(typeof setSecurityStatus==="function"&&!result.issues.length&&hbFormulaLastVerified)
         setSecurityStatus("PEMERIKSAAN ULANG LOLOS — semua penanda hitam-merah lama yang ditemukan telah dipulihkan.",false);
       if(typeof hbPjRecheckPendingFromUi==="function"){
         try{await hbPjRecheckPendingFromUi();}catch(e){
@@ -1190,43 +1271,14 @@ Office.onReady(info=>{
         setSecurityStatus("Pemeriksaan ulang belum selesai: "+(e.message||String(e)),true);
     }finally{recheck.disabled=false;}
   });
-  let attempts=0;
-  const passiveAudit=()=>{
-    if(typeof getSetting!=="function"||getSetting("hitunganV4.enabled")!==true)return;
-    // Background auditing must not repaint cells while Excel is saving a
-    // newly created worksheet, stock transfers, admin unlocking, or historical
-    // margin/mines repair. The create button still runs a strict preflight.
-    const busy=
-      (typeof hbShiftPipelineBusy!=="undefined"&&hbShiftPipelineBusy)||
-      (typeof shiftCreationInProgress!=="undefined"&&shiftCreationInProgress)||
-      (typeof adminGlobalUnmaskBusy!=="undefined"&&adminGlobalUnmaskBusy)||
-      (typeof minesRecoveryBusy!=="undefined"&&minesRecoveryBusy)||
-      (typeof hbMarginColorBusy!=="undefined"&&hbMarginColorBusy)||
-      (typeof hbHistoricalLockAuditBusy!=="undefined"&&hbHistoricalLockAuditBusy)||
-      (typeof hbPjCreateBusy!=="undefined"&&hbPjCreateBusy)||
-      Boolean(hbFormulaRunning);
-    if(busy){
-      if(++attempts<=8)setTimeout(passiveAudit,10000);
-      else hbRenderFormulaAuditUnavailable(new Error(
-        "Excel sedang menyimpan/memperbarui sheet; periksa lagi dengan membuka ulang add-in, atau saat membuat shift berikutnya."));
-      return;
-    }
-    hbVerifySourceFormulas(false).catch(e=>{
-      hbRenderFormulaAuditUnavailable(e);
-      if(typeof setSecurityStatus==="function")
-        setSecurityStatus("Pengaman rumus belum dapat diperiksa: "+e.message,true);
-    });
-  };
-  // One delayed startup audit, never a recurring background write every
-  // minute. The next shift is always validated immediately before cloning.
-  setTimeout(passiveAudit,11000);
-  // A newly created shift becomes the newest tab. Attach its own onChanged
-  // watcher only AFTER creation settles so future corrections can automatically
-  // restore black/red flags and cigarette margin colors in that new tab.
+  // Do not leave the initial status stuck at "menunggu" indefinitely.
+  // Wait for settings/other startup maintenance, then retry automatically.
+  hbRequestFormulaAudit(3500,false);
+  // A new shift must get its own watcher after creation settles.
   Excel.run(async ctx=>{
     const sheets=ctx.workbook.worksheets;
     if(sheets.onAdded&&typeof sheets.onAdded.add==="function"){
-      sheets.onAdded.add(()=>setTimeout(passiveAudit,15000));
+      sheets.onAdded.add(()=>hbRequestFormulaAudit(5000,false));
       await ctx.sync();
     }
   }).catch(()=>{}); // Optional Excel event support must not block creating sheets.
