@@ -74,7 +74,7 @@ test("6 categories, 2.35m budget, legacy excluded and month rollover; tagged row
 test("admin report newest ledger groups exact case-insensitive names, sorted by net total",()=>{
   const r=a.debtReport(source().debts);
   assert.equal(r.net,454000);assert.equal(r.positiveTotal,459000);assert.equal(r.negativeTotal,-5000);
-  assert.deepEqual(r.people.map(p=>[p.name,p.total]),[["ABANG",410000],["RFDA",25000],["EGI",24000],["legacy credit",-5000]]);
+  assert.deepEqual(r.people.map(p=>[p.name,p.total]),[["ABG",410000],["RFDA",25000],["EGI",24000],["legacy credit",-5000]]);
   assert.equal(r.people.find(p=>p.name==="EGI").items.length,2);
 });
 function snapshot(p, s=source()){
@@ -146,4 +146,43 @@ test("search piutang: nama sebagian tanpa beda kapital, nominal Rp dengan/tanpa 
   assert.deepEqual(a.searchDebtRows(rows,"tidak ditemukan"),[]);
   const duplicates=[{row:278,name:"ABNG",amount:5000},{row:279,name:"abng",amount:5000}];
   assert.deepEqual(a.searchDebtRows(duplicates,"abng 5.000").map(x=>x.row),[278,279]);
+});
+test("admin debts: employees and public separated, former RFDA never transferred to PATHUR, exact spelling only",()=>{
+ const grid=[["EGI",15000],["egi",9000],["EGIK",20000],["ABG",80000],["abng",100000],["PATHUR",12000],["RFDA",25000],["IBU",5000],["SFA",1000],["FTRY",3000],["Andi",7000],["EGI",-1000],["",2000],["  ",-3000],["New staff",6000]];
+ const r=a.debtReport(grid,[["New staff","",""]]);
+ assert.deepEqual(r.employee.people.map(p=>p.name),["ABG","RFDA","EGI","PATHUR","New staff","IBU","FTRY","SFA"]);
+ assert.deepEqual(r.public.people.map(p=>p.name),["EGIK","Andi"]);
+ assert.equal(r.employee.people.find(p=>p.name==="ABG").total,180000);
+ assert.equal(r.employee.people.find(p=>p.name==="RFDA").former,true);
+ assert.equal(r.employee.people.find(p=>p.name==="PATHUR").total,12000);
+ assert.equal(r.employee.people.find(p=>p.name==="EGI").total,23000);
+ assert.equal(r.employee.positiveTotal+r.public.positiveTotal+r.unmatchedPositive,r.positiveTotal);
+ assert.equal(r.employee.negativeTotal+r.public.negativeTotal+r.unmatchedNegative,r.negativeTotal);
+ assert.equal(r.employee.net+r.public.net+r.unmatched,r.net);
+ assert.equal(r.unmatchedPositive,2000);assert.equal(r.unmatchedNegative,-3000);
+ assert.deepEqual(a.debtReport([]).employee.people,[]);
+});
+test("payment search uses intrinsically sized grid rows and nonshrinking buttons",()=>{
+ const css=fs.readFileSync(require("node:path").join(__dirname,"../v4/taskpane.css"),"utf8");
+ assert.match(css,/\.hb-debt-search-results\s*\{[^}]*grid-auto-rows:\s*max-content/);
+ assert.match(css,/\.hb-debt-option\s*\{[^}]*flex:\s*0 0 auto;[^}]*min-height:\s*48px !important/);
+});
+test("confirmed aliases merge only in report, ABG/Ilham, PATHUR/FATHUR, IBU/MAMAK, not RFDA or ambiguous BPK FATHUR",()=>{
+ const r=a.debtReport([["ibu",10],["MAMAK",20],["Pathur",15],["bg pathur",25],["BG FATHUR",40],["bng fhtur",5],["RFDA",12],["BG",10],["abg ham",20],["bg ilham",30],["ilham",40],["abng",50],["BPK FATHUR",90]]);
+ const byName=Object.fromEntries(r.employee.people.map(p=>[p.name,p.total]));
+ assert.deepEqual(byName,{ABG:150,PATHUR:85,IBU:30,RFDA:12});
+ assert.deepEqual(r.public.people.map(p=>p.name),["BPK FATHUR"]);
+ assert.equal(r.employee.people.find(p=>p.name==="IBU").items[1].name,"MAMAK");
+});
+test("monthly report reads each shift independently, rejects overlapping daily tabs and preserves old RFDA; current outstanding not double counted",()=>{
+ const list=["30 november","1 desember","2 desember siang","2 desember malam","3 desember","3 desember siang","4 desember siang","25 desember malam","1 januari"].map((name,i)=>({id:String(i),name}));
+ const selection=a.monthlyStaffSheets(list,"2026-12",now);
+ assert.equal(selection.selected.length,5);assert.equal(selection.days,4);assert.equal(selection.issues.length,1);
+ const records=selection.selected.map((item,i)=>({item,grid:[[i===0?"RFDA":"PATHUR","",100],["EGI","",50],["MAMAK","",25],["ABG","",0],["SFA","",""],["FTRY","",""],["","",""]]}));
+ const m=a.monthlyStaffReport(records,selection,"2026-12");
+ assert.equal(m.total,875);assert.equal(m.people.find(p=>p.key==="RFDA").total,100);assert.equal(m.people.find(p=>p.key==="PATHUR").total,400);
+ const ledger=a.debtReport([["patur",50],["ibu",30],["RFDA",12],["Orang lain",90]],[],m);
+ assert.equal(ledger.employee.net,92);assert.equal(ledger.net,182);
+ assert.equal(ledger.employee.people.find(p=>p.name==="PATHUR").monthly.total,400);
+ assert.equal(ledger.employee.people.find(p=>p.name==="EGI").total,0);
 });

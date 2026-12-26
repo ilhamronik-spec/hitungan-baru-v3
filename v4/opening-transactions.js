@@ -4,6 +4,8 @@
 (function(){
 const BUILD="6.4.23", KEY="hitunganV4.openingTransactionPendingV1", HISTORY="hitunganV4.openingTransactionHistoryV1", BUDGET="hitunganV4.openingBudgetsV1";
 const EMPLOYEES=["SFA","PATHUR","FTRY","EGI","ABG","IBU"];
+// Former employees retain their own identity and outstanding balances.
+const FORMER_EMPLOYEES=["RFDA"];
 const CATEGORIES=[
   {id:"transport",name:"Minyak & Transportasi",budget:150000},
   {id:"repair",name:"Perbaikan",budget:250000},
@@ -19,6 +21,16 @@ const eq=(a,b)=>JSON.stringify(a.map(r=>r.map(norm)))===JSON.stringify(b.map(r=>
 const clone=v=>JSON.parse(JSON.stringify(v));
 const clean=v=>String(v??"").trim().replace(/\s+/g," ");
 const nname=v=>clean(v).toLocaleUpperCase("id-ID");
+// Report-only alias mapping; cell contents and individual payment identities remain unchanged.
+const ALIAS=new Map();
+const aliasKey=v=>nname(v).replace(/[\s.\-_]+/g,"");
+function addAliases(canonical,names){for(const n of names)ALIAS.set(aliasKey(n),canonical);}
+addAliases("IBU",["IBU","MAMAK"]);
+const titles=["BG","ABG","ABNG","ABANG","BANG","BNG"];
+const pathurNames=["PATHUR","PATUR","FATHUR","FATUR","FHTUR","PATHR","FATHR"];
+addAliases("PATHUR",[...pathurNames,...titles.flatMap(t=>pathurNames.map(n=>t+n))]);
+addAliases("ABG",[...titles,"ILHAM","ILHM","ILHAMM","ILHAm",...titles.flatMap(t=>["ILHAM","ILHM","ILHAMM","HAM"].map(n=>t+n))]);
+const debtName=v=>ALIAS.get(aliasKey(v))||nname(v);
 const isFormula=v=>typeof v==="string"&&v.startsWith("=");
 const pureText=(v,label)=>{
   const s=clean(v);
@@ -107,19 +119,72 @@ function searchDebtRows(rows,query){
     return clean(item.name).toLocaleLowerCase("id-ID").includes(term);
   }));
 }
-function debtReport(grid){
-  const map=new Map();let net=0,positiveTotal=0,negativeTotal=0,unmatched=0;
+function debtReport(grid,staff=[],monthly=null){
+  const active=new Set([...EMPLOYEES,...staff.map(r=>r?.[0]).filter(v=>!blank(v)),...(monthly?.names||[])].map(debtName));
+  const former=new Set(FORMER_EMPLOYEES.map(debtName));
+  for(const key of former)active.delete(key);
+  const map=new Map();let net=0,positiveTotal=0,negativeTotal=0,unmatched=0,unmatchedPositive=0,unmatchedNegative=0;
   grid.forEach(([name,value],i)=>{
     if(!moneyValid(value))return;
     net+=value;if(value<0)negativeTotal+=value;
     if(value>0)positiveTotal+=value;
-    if(blank(name)){unmatched+=value;return;}
+    if(!clean(name)){unmatched+=value;if(value>0)unmatchedPositive+=value;else if(value<0)unmatchedNegative+=value;return;}
     if(value===0)return;
-    const key=nname(name),row=map.get(key)||{name:clean(name),total:0,positive:0,negative:0,items:[]};
+    const key=debtName(name),employee=active.has(key)||former.has(key);
+    const row=map.get(key)||{key,name:ALIAS.has(aliasKey(name))?key:clean(name),total:0,positive:0,negative:0,items:[],category:employee?"employee":"public",former:former.has(key)};
     row.total+=value;if(value>0)row.positive+=value;else row.negative+=value;
     row.items.push({row:278+i,name:String(name),amount:value});map.set(key,row);
   });
-  return {net,positiveTotal,negativeTotal,unmatched,people:[...map.values()].sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,"id"))};
+  if(monthly)for(const entry of monthly.people){
+    const p=map.get(entry.key)||{key:entry.key,name:entry.key,total:0,positive:0,negative:0,items:[],category:"employee",former:former.has(entry.key)};
+    p.monthly=entry;map.set(entry.key,p);
+  }
+  const people=[...map.values()].sort((a,b)=>b.total-a.total||a.name.localeCompare(b.name,"id"));
+  const group=category=>{
+    const entries=people.filter(p=>p.category===category);
+    return {people:entries,net:entries.reduce((sum,p)=>sum+p.total,0),positiveTotal:entries.reduce((sum,p)=>sum+p.positive,0),negativeTotal:entries.reduce((sum,p)=>sum+p.negative,0)};
+  };
+  return {net,positiveTotal,negativeTotal,unmatched,unmatchedPositive,unmatchedNegative,people,employee:group("employee"),public:group("public")};
+}
+// Monthly daily debt record uses M16:M22 from each distinct shift. These amounts
+// describe new debt recorded during the month; do not add them to the current ledger.
+function monthlyStaffSheets(items,month,now=new Date()){
+  const byDay=new Map(),issues=[];
+  for(const item of items){
+    if(period(item.name,now)!==month)continue;
+    const day=Number(clean(item.name).match(/^\d{1,2}/)?.[0]);
+    const shift=clean(item.name).toLowerCase().match(/(siang|malam|pagi|sore)(?:\s*20\d{2})?$/)?.[1]||"harian";
+    const arr=byDay.get(day)||[];arr.push({...item,day,shift});byDay.set(day,arr);
+  }
+  const selected=[];
+  for(const [day,rows] of byDay){
+    const shifts=rows.map(r=>r.shift);
+    if(new Set(shifts).size!==shifts.length||(shifts.length>1&&shifts.includes("harian"))){issues.push("Tanggal "+day+": sheet harian/shift ganda, tidak dijumlahkan.");continue;}
+    selected.push(...rows);
+  }
+  selected.sort((a,b)=>a.day-b.day||a.name.localeCompare(b.name,"id"));
+  return {selected,issues,days:new Set(selected.map(r=>r.day)).size};
+}
+function monthlyStaffReport(records,coverage,month){
+  const entries=new Map(),names=new Set(),issues=[...coverage.issues];let total=0,positiveTotal=0,negativeTotal=0;
+  for(const {item,grid} of records){
+    if(!Array.isArray(grid)||grid.length!==7||grid.some(r=>!Array.isArray(r)||r.length!==3)){issues.push(item.name+": K16:M22 belum lengkap.");continue;}
+    const seen=new Set(),duplicates=new Set();
+    for(const [name] of grid){if(!clean(name))continue;const key=debtName(name);if(seen.has(key))duplicates.add(key);seen.add(key);}
+    for(let i=0;i<grid.length;i++){
+      const [name,,value]=grid[i];
+      if(!clean(name)){if(!blank(value)&&value!==0)issues.push(item.name+"!M"+(16+i)+": nominal tanpa nama.");continue;}
+      const key=debtName(name);names.add(key);
+      if(duplicates.has(key)){if(!blank(value)&&value!==0)issues.push(item.name+"!K"+(16+i)+": nama ganda, tidak dijumlahkan.");continue;}
+      if(blank(value)||value===0)continue;
+      if(!moneyValid(value)){issues.push(item.name+"!M"+(16+i)+": nominal tidak valid.");continue;}
+      const entry=entries.get(key)||{key,total:0,positive:0,negative:0,items:[]};
+      entry.total+=value;total+=value;
+      if(value>0){entry.positive+=value;positiveTotal+=value;}else{entry.negative+=value;negativeTotal+=value;}
+      entry.items.push({sheet:item.name,row:16+i,name:clean(name),amount:value});entries.set(key,entry);
+    }
+  }
+  return {month,people:[...entries.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key,"id")),names:[...names],total,positiveTotal,negativeTotal,issues,days:coverage.days,sheets:records.length};
 }
 function preparePlan(source,draft,target,person,rawBudget,now=new Date()){
   if(!clean(person))throw Error("Nama pemegang shift wajib dipilih.");
@@ -221,7 +286,7 @@ function enforceBudget(plan,grant,now=Date.now()){
     throw Error("Anggaran operasional melebihi pagu: "+plan.budget.exceeded.map(r=>r.name+" "+rupiah(-r.remaining)).join("; ")+". Minta PIN Admin.");
   return {reason:grant.reason,at:now};
 }
-const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,searchDebtRows,debtReport,preparePlan,changesFor,amount,eq};
+const api={fingerprint,enforceBudget,BUILD,EMPLOYEES,CATEGORIES,RANGES,period,tagged,parseTag,budgetValues,budgetSummary,debtRows,searchDebtRows,debtName,debtReport,monthlyStaffSheets,monthlyStaffReport,preparePlan,changesFor,amount,eq};
 if(typeof module!=="undefined"&&module.exports){module.exports=api;return;}
 if(typeof window==="undefined")return;
 const el=id=>document.getElementById(id);
@@ -510,11 +575,85 @@ function clearUi(){
   el("hbOpeningStaff").querySelectorAll("input").forEach(x=>x.value="");current=null;invalidate();
   status("Transaksi pembukaan telah tersimpan dan diverifikasi.");el("hbOpeningBudget").replaceChildren();
 }
+function currentMonthJakarta(){
+  const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit"}).formatToParts(new Date());
+  return parts.find(x=>x.type==="year").value+"-"+parts.find(x=>x.type==="month").value;
+}
+async function readMonthlyStaff(month,expectedId){
+  const getList=()=>Excel.run(async ctx=>{
+    const sheets=ctx.workbook.worksheets;sheets.load("items/id,items/name,items/position");await ctx.sync();
+    return sheets.items.map(sh=>({id:String(sh.id),name:sh.name,position:sh.position}));
+  });
+  const list=await getList(),latest=list.reduce((a,b)=>a.position<b.position?a:b);
+  if(latest.id!==String(expectedId))throw Error("Sheet terbaru berubah; muat ulang rekap.");
+  const coverage=monthlyStaffSheets(list,month),records=[];
+  for(let i=0;i<coverage.selected.length;i+=8){
+    const batch=coverage.selected.slice(i,i+8);
+    records.push(...await Excel.run(async ctx=>{
+      const refs=batch.map(item=>{
+        const sh=ctx.workbook.worksheets.getItem(item.id),range=sh.getRange(RANGES.staff);
+        sh.load("id,name");range.load("values");return {item,sh,range};
+      });
+      await ctx.sync();
+      return refs.map(({item,sh,range})=>{
+        if(String(sh.id)!==item.id||sh.name!==item.name)throw Error("Identitas sheet riwayat berubah.");
+        return {item,grid:range.values};
+      });
+    }));
+  }
+  const after=await getList(),fp=rows=>JSON.stringify(rows.map(x=>[x.id,x.name,x.position]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+  if(fp(list)!==fp(after))throw Error("Daftar sheet berubah selama pembacaan, muat ulang rekap.");
+  return monthlyStaffReport(records,coverage,month);
+}
+function renderDebtGroup(label,group,monthly=null){
+  const section=make("details");section.className="hb-debt-group";section.setAttribute("name","hb-debt-report-group");
+  const summary=make("summary");
+  const title=make("span",label);title.className="hb-debt-group-name";
+  const total=make("strong",rupiah(group.positiveTotal));total.className="hb-debt-group-total";
+  const count=make("small",group.people.length+" nama");count.className="hb-debt-group-count";
+  summary.append(title,total,count);section.append(summary);
+  const body=make("div");body.className="hb-debt-group-body";
+  if(group.negativeTotal)body.append(make("p","Saldo bersih "+rupiah(group.net)+" · koreksi lama "+rupiah(group.negativeTotal)));
+  if(monthly){
+    const monthSummary=make("div");monthSummary.className="hb-debt-monthly";
+    monthSummary.append(make("strong","Hutang tercatat bulan "+monthly.month+": "+rupiah(monthly.total)),make("p",monthly.sheets+" sheet · "+monthly.days+" hari terbaca. Bukan tambahan ke saldo piutang saat ini."));
+    if(monthly.issues.length){
+      const issues=make("details");issues.append(make("summary",monthly.issues.length+" catatan data belum valid"));monthly.issues.forEach(x=>issues.append(make("p",x)));monthSummary.append(issues);
+    }
+    body.append(monthSummary);
+  }
+  if(!group.people.length)body.append(make("p","Tidak ada piutang."));
+  for(const p of group.people){
+    const d=make("details");d.className="hb-debt-person";
+    const caption=make("summary",p.name+(p.former?" (mantan karyawan)":"")+" — "+rupiah(p.total)+" ("+p.items.length+" transaksi)");
+    d.append(caption);
+    if(p.monthly){
+      const hist=make("details");hist.className="hb-debt-history";hist.append(make("summary","Hutang bulan ini: "+rupiah(p.monthly.total)+" ("+p.monthly.items.length+" catatan)"));
+      for(const x of p.monthly.items)hist.append(make("p",x.sheet+" · M"+x.row+" · "+x.name+" · "+rupiah(x.amount)));
+      d.append(hist);
+    } else if(monthly)d.append(make("p","Hutang tercatat bulan ini: Rp0 (dari sheet terbaca)"));
+    p.items.forEach(x=>d.append(make("p","A"+x.row+" • "+x.name+" • "+rupiah(x.amount))));body.append(d);
+  }
+  section.append(body);return section;
+}
 async function report(){
-  await checkPin();await refreshSettings();const s=await sourceLatest(),r=debtReport(s.debts),node=el("hbOpeningDebtReport");
-  node.replaceChildren(make("p","Sumber: "+s.name),make("h3","Total piutang positif "+rupiah(r.positiveTotal)),make("p","Saldo bersih seluruh nominal: "+rupiah(r.net)+" | Nilai negatif lama: "+rupiah(r.negativeTotal)));
-  if(r.unmatched)node.append(make("p","Nominal tanpa nama: "+rupiah(r.unmatched)));
-  r.people.forEach(p=>{const d=make("details");d.append(make("summary",p.name+" — "+rupiah(p.total)+" ("+p.items.length+" transaksi)"));p.items.forEach(x=>d.append(make("p","A"+x.row+" • "+x.name+" • "+rupiah(x.amount))));node.append(d);});
+  const button=el("hbOpeningReportBtn"),node=el("hbOpeningDebtReport");
+  await checkPin();if(button.disabled)return;
+  button.disabled=true;const label=button.textContent;button.textContent="Membaca piutang & riwayat...";
+  try {
+    await refreshSettings();const source=await sourceLatest();
+    let monthly=null,historyError=null;
+    try{monthly=await readMonthlyStaff(currentMonthJakarta(),source.id);}catch(e){historyError=e.message||String(e);}
+    await checkPin();
+    // Recheck source after batched historical reading. A new shift must never be
+    // combined with old outstanding balances.
+    const latest=await sourceLatest(source.id),r=debtReport(latest.debts,latest.staff,monthly);
+    await checkPin();
+    node.replaceChildren(make("p","Sumber: "+latest.name),make("h3","Total piutang positif "+rupiah(r.positiveTotal)),make("p","Saldo bersih: "+rupiah(r.net)+" · Nilai negatif lama: "+rupiah(r.negativeTotal)));
+    if(historyError)node.append(make("p","Riwayat hutang karyawan bulan ini belum terbaca: "+historyError));
+    node.append(renderDebtGroup("Piutang karyawan",r.employee,monthly),renderDebtGroup("Piutang orang umum",r.public));
+    if(r.unmatchedPositive||r.unmatchedNegative)node.append(make("p","Tanpa nama (belum dikategorikan): "+rupiah(r.unmatchedPositive)+" positif; "+rupiah(r.unmatchedNegative)+" negatif."));
+  }finally{button.disabled=false;button.textContent=label;}
 }
 function budgetEditor(){
   const month=el("hbOpeningBudgetMonth").value;if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return;
