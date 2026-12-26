@@ -25,7 +25,7 @@ let adminGlobalUnmaskBusy = false;
 // check even if the older markup did not include it. Failure is non-blocking.
 if(!window.hbHostedReleaseCheckInstalled){
   const releaseScript=document.createElement("script");
-  releaseScript.src="./release-check.js?v=2";
+  releaseScript.src="./release-check.js?v=3";
   document.head.appendChild(releaseScript);
 }
 loadV2();
@@ -60,6 +60,7 @@ function installWrappers(){
   const originalCreate=createNewDaySheet;
   createNewDaySheet=async function(person,sheetName,purchaseData){
     if(typeof hbCatalogBusy!=="undefined"&&hbCatalogBusy)throw new Error("Pendaftaran produk masih berjalan.");
+    if(window.hbOpening?.adminBusy())throw new Error("Admin sedang memperbarui transaksi/anggaran. Tunggu sampai selesai.");
     if(shiftCreationInProgress)throw new Error("Pembuatan sheet lain masih berlangsung. Tunggu sampai selesai.");
     shiftCreationInProgress=true;
     try{
@@ -78,6 +79,9 @@ function installWrappers(){
       }
       await new Promise(resolve=>setTimeout(resolve,600));
     }
+    if(!window.hbOpening||window.hbOpening.BUILD!=="6.4.22")
+      throw new Error("Modul transaksi pembukaan belum termuat. Muat ulang add-in.");
+    await window.hbOpening.pending();
     // Reconcile a stale display journal at the authoritative entry point,
     // under the existing creation lock, before checking source formulas.
     if(typeof hbDisplayReconcileInMainPipeline!=="function")
@@ -91,7 +95,8 @@ function installWrappers(){
     }
     const formulaAudit=await hbVerifySourceFormulas(true);
     const pw=requireSecret();
-    let sourceName="",sourceWasFull=false,displayPlan=null;
+    let sourceName="",sourceWasFull=false,displayPlan=null,openingEntry=null,openingStaged=false;
+    const openingPlan=await window.hbOpening.prepare(formulaAudit,person,sheetName);
     if(typeof hbDisplayPrepareNewShift!=="function"||typeof applyDisplayTransfersToNewSheet!=="function")
       throw new Error("Mesin transfer Display Rokok belum siap. Muat ulang add-in.");
     await requireRkaPurchaseClearance(sheetName);
@@ -118,6 +123,9 @@ function installWrappers(){
           "'. Buka tab '"+formulaAudit.sheetName+
           "' (paling kiri), lalu ulangi. Hanya rumus sheet terbaru yang diperiksa.");
       }
+      await window.hbOpening.assertSource(c,src,openingPlan);
+      await window.hbOpening.stage(openingPlan);
+      openingStaged=true;
       if(wb.protection.protected) wb.protection.unprotect(pw);
       if(src.protection.protected) src.protection.unprotect(pw);
       await c.sync();
@@ -132,6 +140,7 @@ function installWrappers(){
             "; pemulihan kunci juga gagal: "+(recoveryError.message||recoveryError));
         }
       }
+      if(openingStaged){try{await window.hbOpening.cancelUncreated(openingPlan);}catch(_){}}
       throw prepareError;
     }
     try{
@@ -152,6 +161,8 @@ function installWrappers(){
         // Restore readable number text and unmask only the current work shift.
         await restoreMinesReadableNumbers(c,newest,true);
         await hbClearNewShiftInputs(c,newest,sheetName);
+        // Daily inputs reset first; then one verified write of opening transactions.
+        openingEntry=await window.hbOpening.apply(c,newest,openingPlan);
         newest.calculate(true);
         if(isGlobalUnlockMode()){
           // Mode admin persisten: sheet lama dan baru harus tetap terbuka.
@@ -162,6 +173,8 @@ function installWrappers(){
         }
         await c.sync();
       });
+      await window.hbOpening.commit(openingEntry);
+      window.hbOpening.clearUi();
       // Register the shift in the primary creation pipeline, rather than relying
       // on a later optional wrapper that might not be installed yet.
       if(typeof registerNewShiftWorkWindow==="function"){
@@ -217,6 +230,7 @@ function installWrappers(){
           (recoveryErr.message||String(recoveryErr))+
           ". Jangan mengedit kedua sheet sampai Admin memeriksa proteksinya.");
       }
+      if(openingStaged){try{await window.hbOpening.cancelUncreated(openingPlan);}catch(_){}}
       throw err;
     }
     }finally{

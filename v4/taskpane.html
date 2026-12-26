@@ -8,8 +8,8 @@
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
     <script src="./restock-policy.js?v=1" defer></script>
     <script src="./rka-purchase-gate.js?v=7" defer></script>
-    <script src="./release-check.js?v=2" defer></script>
-    <script src="./taskpane.js?v=6.4.21" defer></script>
+    <script src="./release-check.js?v=3" defer></script>
+    <script src="./taskpane.js?v=6.4.22" defer></script>
     <script src="./formula-guard.js?v=6.4.21" defer></script>
     <script src="./setup-fix.js?v=6.3.3" defer></script>
     <script src="./display-transfer.js?v=6.4.13" defer></script>
@@ -23,13 +23,14 @@
     <script src="./purchase-entry-journal.js?v=6.4.19" defer></script>
     <script src="./restock-catalog.js?v=1" defer></script>
     <script src="./restock-sales-export.js?v=1" defer></script>
+    <script src="./opening-transactions.js?v=6.4.22" defer></script>
   </head>
   <body>
     <main class="pane">
       <header class="header">
         <div class="mark" aria-hidden="true">HB</div>
         <div>
-          <h1>Hitungan Baru Aman V4 · 6.4.21</h1>
+          <h1>Hitungan Baru Aman V4 · 6.4.22</h1>
           <p id="sourceSheet" class="source">Membaca sheet aktif...</p>
         </div>
       </header>
@@ -83,6 +84,21 @@
 
       <section id="adminWorkspace" hidden>
         <button id="adminLogoutBtn" type="button" class="secondary-button">Keluar dari Menu Admin</button>
+        <details class="security-card" id="hbOpeningAdmin">
+          <summary style="font-weight:700;cursor:pointer">Rekap Piutang &amp; Anggaran</summary>
+          <p class="security-note">Piutang dihitung hanya dari tabel A278:B427 sheet terbaru. Nama identik digabung tanpa membedakan huruf besar/kecil.</p>
+          <button id="hbOpeningReportBtn" type="button" class="secondary-button">LIHAT TOTAL &amp; RINCIAN PIUTANG</button>
+          <div id="hbOpeningDebtReport" class="security-note" aria-live="polite"></div>
+          <h3>Kelola pagu operasional</h3>
+          <label for="hbOpeningBudgetMonth">Bulan anggaran</label>
+          <input id="hbOpeningBudgetMonth" type="month">
+          <button id="hbOpeningBudgetLoad" type="button" class="secondary-button">Muat pagu</button>
+          <div id="hbOpeningBudgetEdit"></div>
+          <button id="hbOpeningBudgetSave" type="button" class="secondary-button">Simpan pagu bulan ini</button>
+          <button id="hbOpeningRecoverBtn" type="button" class="secondary-button">PERIKSA / PULIHKAN TRANSAKSI PEMBUKAAN</button>
+          <p id="hbOpeningAdminStatus" class="security-note" role="status"></p>
+        </details>
+
 
         <section class="security-card" aria-labelledby="hbSalesTitle">
           <h2 id="hbSalesTitle">Rekap Penjualan Rokok · 1–25 Desember 2026</h2>
@@ -196,10 +212,10 @@
           <option value="">Pilih nama</option>
           <option value="ftry">ftry</option>
           <option value="sfa">sfa</option>
-          <option value="rfda">rfda</option>
-          <option value="rfda&amp;sfa">rfda&amp;sfa</option>
+          <option value="pathur">pathur</option>
+          <option value="pathur&amp;sfa">pathur&amp;sfa</option>
           <option value="ftry&amp;sfa">ftry&amp;sfa</option>
-          <option value="ftry&amp;rfda">ftry&amp;rfda</option>
+          <option value="ftry&amp;pathur">ftry&amp;pathur</option>
           <option value="full">full</option>
         </select>
 
@@ -213,6 +229,44 @@
           placeholder="Contoh: 3 agustus malam"
           required
         />
+
+        <section id="hbOpeningPanel" class="shopping-section">
+          <h2>Transaksi pembukaan</h2>
+          <label for="hbOpeningOil">Belanja minyak (Rp) — wajib</label>
+          <input id="hbOpeningOil" type="number" min="0" step="1" inputmode="numeric" placeholder="Isi 0 jika tidak belanja" required>
+          <p class="security-note">Dicatat di J279 sheet baru. Terpisah dari transportasi operasional.</p>
+          <button id="hbOpeningRefresh" type="button" class="secondary-button">MUAT PIUTANG &amp; ANGGARAN TERBARU</button>
+          <details class="security-card">
+            <summary style="font-weight:700;cursor:pointer">Hutang orang lain (opsional)</summary>
+            <div id="hbOpeningOuts"></div>
+            <button id="hbOpeningAddOut" type="button" class="secondary-button">+ Tambah hutang</button>
+          </details>
+          <details class="security-card">
+            <summary style="font-weight:700;cursor:pointer">Hutang karyawan (opsional)</summary>
+            <div id="hbOpeningStaff"></div>
+          </details>
+          <details class="security-card">
+            <summary style="font-weight:700;cursor:pointer">Bayar hutang (opsional)</summary>
+            <div id="hbOpeningPayments"></div>
+            <button id="hbOpeningAddPay" type="button" class="secondary-button">+ Pilih piutang dibayar</button>
+          </details>
+          <details class="security-card">
+            <summary style="font-weight:700;cursor:pointer">Uang operasional (opsional)</summary>
+            <div id="hbOpeningOps"></div>
+            <button id="hbOpeningAddOp" type="button" class="secondary-button">+ Tambah pengeluaran</button>
+            <div id="hbOpeningBudget" class="security-note" aria-live="polite"></div>
+            <details>
+              <summary>Izin Admin jika melebihi pagu</summary>
+              <label for="hbOpeningReason">Alasan</label>
+              <input id="hbOpeningReason" type="text" maxlength="150">
+              <label for="hbOpeningPin">PIN Admin</label>
+              <input id="hbOpeningPin" type="password" autocomplete="off">
+              <button id="hbOpeningApprove" type="button" class="secondary-button">IZINKAN SATU SHEET</button>
+              <p id="hbOpeningApproval" class="security-note" role="status"></p>
+            </details>
+          </details>
+          <p id="hbOpeningStatus" class="security-note" role="status" aria-live="polite">Isi belanja minyak. Menu lain opsional.</p>
+        </section>
 
         <section id="displayTransferSection" class="shopping-section">
           <div class="shopping-heading">
